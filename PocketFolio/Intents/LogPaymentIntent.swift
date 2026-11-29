@@ -1,11 +1,12 @@
 import AppIntents
 import SwiftData
 
-/// Used by a Shortcuts automation (Wallet / Transaction trigger) to log Apple Pay payments.
+/// Used by a Shortcuts automation (Wallet / Transaction trigger) to log tap-to-pay payments.
+/// Note: App Store Connect rejects intent titles and descriptions that contain the word "Apple".
 struct LogPaymentIntent: AppIntent {
     static var title: LocalizedStringResource = "Log Payment"
     static var description = IntentDescription(
-        "Adds a payment to Pocket Folio. Use it in a Shortcuts automation that runs when you pay with Apple Pay.")
+        "Adds a payment to Pocket Folio. Use it in a Shortcuts automation that runs when you pay with your phone or watch in a shop.")
     static var openAppWhenRun: Bool = false
 
     @Parameter(title: "Amount")
@@ -58,7 +59,7 @@ struct LogBankAlertIntent: AppIntent {
             return .result()
         }
         guard let payment = BankAlertParser.parse(text) else { return .result() }
-        // Apple Pay may already have logged the same purchase.
+        // The Wallet automation may already have logged the same purchase.
         Budget.logPayment(amount: payment.amount, merchant: payment.merchant, card: "",
                           date: Date(), source: "bankAlert", context: context,
                           duplicateWindow: 15 * 60, note: payment.note)

@@ -27,6 +27,13 @@ jobs:
           [ -n "$X" ] || X=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
           echo "Using $X"; sudo xcode-select -s "$X"; xcodebuild -version
 
+      - name: Check the Shortcuts wording
+        # App Store Connect drops builds whose App Intent titles or descriptions contain "Apple" (ITMS-90626).
+        run: |
+          if grep -n -i -E '(title|description|IntentDescription|phrases|Summary|shortTitle).*apple' PocketFolio/Intents/*.swift | grep -v '//'; then
+            echo "::error::Shortcuts action text can't contain the word Apple (ITMS-90626)."; exit 1
+          fi
+
       - name: Create the Xcode project
         run: |
           brew install xcodegen
