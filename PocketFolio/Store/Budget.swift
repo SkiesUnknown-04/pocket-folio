@@ -286,7 +286,7 @@ enum Budget {
         if let month, let item = ruleItem(for: merchant, in: month, context: context) {
             expense.item = item
             // A bill or savings transfer that's been paid is done.
-            if item.kind.isOneOff { item.isDone = true }
+            if item.kind.isOneOff { Bills.markPaid(item, on: date) }
         }
         try? context.save()
         return expense
@@ -352,4 +352,39 @@ struct MonthTotals {
 
     var buffer: Double { income - planned }
     var leftToSpend: Double { flexiblePlanned - flexibleSpent }
+}
+
+/// Marking bills paid (and undoing it).
+enum Bills {
+    static func markPaid(_ item: MonthItem, on date: Date = Date()) {
+        item.isDone = true
+        if item.paidAt == nil { item.paidAt = date }
+    }
+
+    /// Back to "to pay". Payments recorded by marking it paid are removed; ones from the bank stay.
+    static func undo(_ item: MonthItem, context: ModelContext) {
+        item.isDone = false
+        item.paidAt = nil
+        for expense in item.expenses ?? [] where expense.sourceRaw == "billPay" {
+            context.delete(expense)
+        }
+        try? context.save()
+    }
+
+    /// Paid a specific amount (the sheet). Records it as a payment so a different amount counts.
+    static func pay(_ item: MonthItem, amount: Double, from: String, date: Date, context: ModelContext) {
+        for expense in item.expenses ?? [] where expense.sourceRaw == "billPay" {
+            context.delete(expense)
+        }
+        let fromBank = item.loggedFromBank
+        let extra = amount - fromBank
+        if extra > 0.004 {
+            let expense = Expense(amount: extra, merchant: item.name, note: "", date: date, source: "billPay", card: from)
+            context.insert(expense)
+            expense.item = item
+        }
+        item.isDone = true
+        item.paidAt = date
+        try? context.save()
+    }
 }

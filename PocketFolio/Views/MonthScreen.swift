@@ -41,7 +41,24 @@ struct MonthDetail: View {
     var unsorted: [Expense] = []
     var unclosedPast: BudgetMonth? = nil
 
+    @Environment(\.modelContext) private var context
     @State private var draft: ExpenseDraft?
+    @State private var payingBill: MonthItem?
+    @State private var detailItem: MonthItem?
+    @State private var justPaid: MonthItem?
+    @State private var paidTick = 0
+
+    private func markPaid(_ item: MonthItem) {
+        withAnimation(.snappy) { Bills.markPaid(item) }
+        try? context.save()
+        justPaid = item
+        paidTick += 1
+    }
+
+    private func undoPaid(_ item: MonthItem) {
+        withAnimation(.snappy) { Bills.undo(item, context: context) }
+        if justPaid?.uid == item.uid { justPaid = nil }
+    }
 
     var body: some View {
         ScrollView {
@@ -64,7 +81,11 @@ struct MonthDetail: View {
                 }
 
                 IncomeSection(month: month)
-                BillsSection(month: month)
+                BillsSection(month: month,
+                             pay: markPaid,
+                             open: { payingBill = $0 },
+                             details: { detailItem = $0 },
+                             undo: undoPaid)
                 SpendingSection(month: month)
                 SavingsSection(month: month)
             }
@@ -97,9 +118,81 @@ struct MonthDetail: View {
             .accessibilityLabel("Add spending")
             .padding(20)
         }
+        .overlay(alignment: .bottom) {
+            if let item = justPaid {
+                UndoBar(text: "\(item.name) marked paid") { undoPaid(item) }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 92)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: justPaid?.uid)
+        .task(id: paidTick) {
+            guard paidTick > 0 else { return }
+            try? await Task.sleep(for: .seconds(4))
+            justPaid = nil
+        }
+        .sensoryFeedback(.success, trigger: paidTick)
         .sheet(item: $draft) { d in
             AddExpenseView(month: month, existing: d.existing, presetItem: d.presetItem)
         }
+        .sheet(item: $payingBill) { bill in
+            PayBillSheet(item: bill) { paid in
+                justPaid = paid
+                paidTick += 1
+            }
+        }
+        .navigationDestination(item: $detailItem) { item in
+            ItemDetailView(item: item)
+        }
+    }
+}
+
+struct UndoBar: View {
+    let text: String
+    let undo: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(Color.pfHeroMint)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Button("Undo", action: undo)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.pfHeroMint)
+                .frame(minWidth: 56, minHeight: 44)
+                .buttonStyle(.borderless)
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 6)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.pfHero))
+        .shadow(color: .black.opacity(0.25), radius: 14, y: 8)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// A clear outlined button: "Pay", "Received".
+struct PillButton: View {
+    let title: String
+    var tint: Color = .pfAccent
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 18)
+                .frame(minHeight: 40)
+                .overlay(Capsule().stroke(tint, lineWidth: 1.5))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.borderless)
     }
 }
 
@@ -242,73 +335,283 @@ struct IncomeCheckRow: View {
     @Bindable var income: MonthIncome
 
     var body: some View {
-        HStack(spacing: 6) {
-            CheckCircle(isOn: income.received, label: "\(income.name) received") {
-                income.received.toggle()
+        HStack(spacing: 12) {
+            if income.received {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.title2)
+                    .foregroundStyle(Color.pfGood)
+                    .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(income.name).font(.body.weight(.medium))
-                Text("Expected around the \(Ordinal.string(income.expectedDay))")
+                Text(income.received ? "Received" : "Expected around the \(Ordinal.string(income.expectedDay))")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(income.received ? Color.pfGood : Color.secondary)
             }
-            Spacer()
+            Spacer(minLength: 8)
             Text(Money.aed(income.amount)).monospacedDigit()
+                .foregroundStyle(income.received ? Color.secondary : Color.primary)
+            if income.received {
+                Button("Undo") { withAnimation(.snappy) { income.received = false } }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Undo \(income.name) received")
+            } else {
+                PillButton(title: "Received", tint: .pfGood) {
+                    withAnimation(.snappy) { income.received = true }
+                }
+                .accessibilityLabel("Mark \(income.name) received")
+            }
         }
-        .padding(.leading, 6)
-        .padding(.trailing, 16)
-        .frame(minHeight: 56)
+        .padding(.leading, 16)
+        .padding(.trailing, 10)
+        .frame(minHeight: 60)
+        .sensoryFeedback(.success, trigger: income.received) { _, isOn in isOn }
     }
 }
 
 struct BillsSection: View {
     let month: BudgetMonth
+    let pay: (MonthItem) -> Void
+    let open: (MonthItem) -> Void
+    let details: (MonthItem) -> Void
+    let undo: (MonthItem) -> Void
 
     var body: some View {
         let bills = month.sortedItems.filter { $0.kind == .bill }
         if !bills.isEmpty {
+            let toPay = bills.filter { !$0.isDone }
+            let paid = bills.filter(\.isDone).sorted { ($0.paidAt ?? .distantPast) > ($1.paidAt ?? .distantPast) }
+            let leftToPay = toPay.reduce(0) { $0 + max($1.planned - $1.logged, 0) }
             VStack(alignment: .leading, spacing: 8) {
-                SectionHeader(title: "Bills",
-                              trailing: "\(bills.filter(\.isDone).count) of \(bills.count) paid")
-                VStack(spacing: 0) {
-                    ForEach(bills) { bill in
-                        BillRow(item: bill)
-                        if bill.uid != bills.last?.uid {
-                            Divider().padding(.leading, 56)
+                SectionHeader(title: "Bills", trailing: "\(paid.count) of \(bills.count) paid")
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Left to pay").font(.footnote).foregroundStyle(.secondary)
+                        Spacer()
+                        Text(Money.aed(leftToPay)).font(.headline).monospacedDigit()
+                    }
+                    SegmentBar(done: paid.count, total: bills.count)
+                }
+                .padding(14)
+                .card()
+
+                if !toPay.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(toPay) { bill in
+                            ToPayRow(item: bill,
+                                     pay: { pay(bill) },
+                                     open: { open(bill) },
+                                     details: { details(bill) })
+                            if bill.uid != toPay.last?.uid {
+                                Divider().padding(.leading, 16)
+                            }
                         }
                     }
+                    .card()
+                    Text("Tap Pay when it’s paid. Tap a bill to pay a different amount, or hold it for more.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
                 }
-                .card()
+
+                if !paid.isEmpty {
+                    Text("Paid")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                        .padding(.top, 6)
+                    VStack(spacing: 0) {
+                        ForEach(paid) { bill in
+                            PaidRow(item: bill,
+                                    undo: { undo(bill) },
+                                    details: { details(bill) })
+                            if bill.uid != paid.last?.uid {
+                                Divider().padding(.leading, 54)
+                            }
+                        }
+                    }
+                    .card()
+                }
             }
         }
     }
 }
 
-struct BillRow: View {
-    @Bindable var item: MonthItem
+struct SegmentBar: View {
+    let done: Int
+    let total: Int
 
     var body: some View {
-        HStack(spacing: 6) {
-            CheckCircle(isOn: item.isDone, label: "\(item.name) paid") {
-                item.isDone.toggle()
+        HStack(spacing: 4) {
+            ForEach(0..<max(total, 1), id: \.self) { index in
+                Capsule()
+                    .fill(index < done ? Color.pfAccent : Color(.systemGray5))
+                    .frame(height: 8)
             }
-            NavigationLink {
-                ItemDetailView(item: item)
-            } label: {
-                HStack {
-                    Text(item.name).font(.body.weight(.medium))
-                    Spacer()
-                    Text(Money.aed(item.logged > 0 ? item.logged : item.planned))
-                        .monospacedDigit()
-                        .foregroundStyle(item.isDone ? Color.secondary : Color.primary)
+        }
+        .accessibilityElement()
+        .accessibilityLabel("\(done) of \(total) bills paid")
+    }
+}
+
+struct ToPayRow: View {
+    let item: MonthItem
+    let pay: () -> Void
+    let open: () -> Void
+    let details: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(action: open) {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.name).font(.body.weight(.medium))
+                        if item.logged > 0 {
+                            Text("\(Money.aed(item.logged)) logged so far")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    Text(Money.aed(item.planned)).monospacedDigit()
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityHint("Pay a different amount")
+
+            PillButton(title: "Pay", action: pay)
+                .accessibilityLabel("Mark \(item.name) paid")
         }
-        .padding(.leading, 6)
-        .padding(.trailing, 16)
-        .frame(minHeight: 52)
+        .padding(.leading, 16)
+        .padding(.trailing, 10)
+        .frame(minHeight: 64)
+        .contextMenu {
+            Button(action: pay) { Label("Mark paid", systemImage: "checkmark.circle") }
+            Button(action: open) { Label("Pay a different amount", systemImage: "pencil") }
+            Button(action: details) { Label("Payments and details", systemImage: "list.bullet") }
+        }
+    }
+}
+
+struct PaidRow: View {
+    let item: MonthItem
+    let undo: () -> Void
+    let details: () -> Void
+
+    private var paidText: String {
+        guard let date = item.paidAt else { return "Paid" }
+        let cal = Calendar.current
+        if cal.isDateInToday(date) { return "Paid today" }
+        if cal.isDateInYesterday(date) { return "Paid yesterday" }
+        return "Paid \(date.formatted(.dateTime.day().month(.abbreviated)))"
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.title2)
+                .foregroundStyle(Color.pfGood)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.name).font(.body.weight(.medium)).foregroundStyle(.secondary)
+                Text(paidText).font(.footnote).foregroundStyle(Color.pfGood)
+            }
+            Spacer(minLength: 8)
+            Text(Money.aed(item.spent)).monospacedDigit().foregroundStyle(.secondary)
+            Button("Undo", action: undo)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 44, minHeight: 44)
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Undo \(item.name) paid")
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .frame(minHeight: 60)
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button(action: undo) { Label("Not paid yet", systemImage: "arrow.uturn.backward") }
+            Button(action: details) { Label("Payments and details", systemImage: "list.bullet") }
+        }
+    }
+}
+
+/// Tap a bill: pay it with a different amount, from the account or the credit card.
+struct PayBillSheet: View {
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    let item: MonthItem
+    let onPaid: (MonthItem) -> Void
+
+    @State private var amount: Double = 0
+    @State private var from = "Account"
+    @State private var date = Date()
+    @State private var loaded = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack {
+                        Text("Amount paid")
+                        Spacer()
+                        AmountField(value: $amount, width: 140)
+                    }
+                    if item.loggedFromBank > 0 {
+                        Text("\(Money.aed(item.loggedFromBank)) already came in from your bank or statement.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Planned \(Money.aed(item.planned)) this month")
+                } footer: {
+                    Text("Filled in with what’s planned. Change it if the bill was different.")
+                }
+
+                Section {
+                    Picker("Paid from", selection: $from) {
+                        Text("Account").tag("Account")
+                        Text("Credit card").tag("Credit card")
+                    }
+                    .pickerStyle(.segmented)
+                    DatePicker("Date", selection: $date, in: ...Date(), displayedComponents: .date)
+                }
+            }
+            .navigationTitle("Pay \(item.name)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button {
+                    Bills.pay(item, amount: amount, from: from, date: date, context: context)
+                    onPaid(item)
+                    dismiss()
+                } label: {
+                    Text("Mark paid · \(Money.aed(amount))")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(amount <= 0)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+            }
+            .onAppear {
+                guard !loaded else { return }
+                loaded = true
+                let fromBank = item.loggedFromBank
+                amount = fromBank > 0 ? fromBank : item.planned
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 
@@ -392,22 +695,36 @@ struct SavingsRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
+            if item.isDone {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.title2)
+                    .foregroundStyle(Color.pfGood)
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.name).font(.body.weight(.medium))
                 Text("\(Money.aed(item.planned)) · \(item.isDone ? "moved" : "not moved yet")")
                     .font(.footnote)
+                    .foregroundStyle(item.isDone ? Color.pfGood : Color.secondary)
+            }
+            Spacer(minLength: 8)
+            if item.isDone {
+                Button("Undo") { withAnimation(.snappy) { item.isDone = false; item.paidAt = nil } }
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Undo \(item.name) moved")
+            } else {
+                PillButton(title: "Moved") {
+                    withAnimation(.snappy) { Bills.markPaid(item) }
+                }
+                .accessibilityLabel("Mark \(item.name) moved")
             }
-            Spacer()
-            Button(item.isDone ? "Moved" : "Mark moved") {
-                item.isDone.toggle()
-            }
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.capsule)
-            .tint(item.isDone ? Color.pfGood : Color.pfAccent)
         }
         .padding(.leading, 16)
-        .padding(.trailing, 12)
-        .padding(.vertical, 10)
+        .padding(.trailing, 10)
+        .frame(minHeight: 60)
+        .sensoryFeedback(.success, trigger: item.isDone) { _, isOn in isOn }
     }
 }

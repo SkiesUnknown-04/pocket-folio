@@ -144,7 +144,7 @@ struct AddExpenseView: View {
         expense.note = note
         expense.date = date
         expense.item = selectedItem
-        if let item = selectedItem, item.kind.isOneOff { item.isDone = true }
+        if let item = selectedItem, item.kind.isOneOff { Bills.markPaid(item, on: date) }
         if remember, let item = selectedItem, !trimmedMerchant.isEmpty {
             Budget.remember(merchant: trimmedMerchant, item: item, context: context)
         }
@@ -178,7 +178,11 @@ struct ItemDetailView: View {
                 LabeledContent("Spent", value: Money.aed(item.spent))
                 LabeledContent("Left", value: Money.aed(item.left))
                 if item.kind.isOneOff {
-                    Toggle(item.kind == .savings ? "Moved" : "Paid", isOn: $item.isDone)
+                    Toggle(item.kind == .savings ? "Moved" : "Paid", isOn: Binding(
+                        get: { item.isDone },
+                        set: { isOn in
+                            if isOn { Bills.markPaid(item) } else { Bills.undo(item, context: context) }
+                        }))
                 }
             } footer: {
                 Text("Changing the plan here only affects this month. Change it in the Plan tab for the months after.")
@@ -271,6 +275,7 @@ struct PaymentSource {
         case "applePay": label = "From Apple Pay"; icon = "creditcard"
         case "bankAlert": label = "From a bank alert"; icon = "bell.badge"
         case "statement": label = "From your statement"; icon = "doc.text"
+        case "billPay": label = "Marked paid in the app"; icon = "checkmark.circle"
         default: return nil
         }
     }

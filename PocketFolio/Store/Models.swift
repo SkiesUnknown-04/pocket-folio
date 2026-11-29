@@ -151,6 +151,8 @@ final class MonthItem {
     var order: Int = 0
     /// A bill marked paid, or a savings transfer marked moved.
     var isDone: Bool = false
+    /// When the bill was marked paid.
+    var paidAt: Date?
     var month: BudgetMonth?
 
     @Relationship(deleteRule: .cascade, inverse: \Expense.item)
@@ -194,6 +196,11 @@ final class MonthItem {
     }
 
     var left: Double { planned - spent }
+
+    /// Payments that came from the bank (alerts, statement, Wallet), not from marking it paid in the app.
+    var loggedFromBank: Double {
+        (expenses ?? []).filter { $0.sourceRaw != "billPay" }.reduce(0) { $0 + $1.amount }
+    }
 }
 
 @Model
