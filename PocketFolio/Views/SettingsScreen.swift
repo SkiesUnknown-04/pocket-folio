@@ -15,6 +15,7 @@ struct SettingsScreen: View {
     @AppStorage(Prefs.bankAlertsKey) private var bankAlerts = false
     @AppStorage(Prefs.writtenReviewKey) private var writtenReview = true
     @AppStorage(Prefs.balanceReminderKey) private var balanceReminder = false
+    @AppStorage(Prefs.leaveOutNamesKey) private var leaveOutNames = true
     @Query private var rules: [MerchantRule]
     @Query private var subscriptions: [SubscriptionItem]
     @State private var backup: BackupLink?
@@ -82,6 +83,14 @@ struct SettingsScreen: View {
                 Text(MonthWriter.isAvailable
                      ? "A short review of each month, written by Apple Intelligence on this iPhone. Nothing is sent out."
                      : "The written review needs an iPhone with Apple Intelligence switched on. The suggestions work without it.")
+            }
+
+            Section {
+                Toggle("Leave out names when asking Claude", isOn: $leaveOutNames)
+            } header: {
+                Text("Ask Claude")
+            } footer: {
+                Text("“Ask Claude about this month” in a review shows exactly what will be sent, then hands it to the Claude app only when you tap Send. Store names, card details, balances and bank alerts are never included.")
             }
 
             Section {

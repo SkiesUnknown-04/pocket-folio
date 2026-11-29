@@ -11,6 +11,7 @@ enum Prefs {
     static let bankAlertsKey = "bankAlerts"
     static let writtenReviewKey = "writtenReview"
     static let balanceReminderKey = "balanceReminder"
+    static let leaveOutNamesKey = "claudeLeaveOutNames"
 
     /// The day each budget month starts on (1–28).
     static var startDay: Int {

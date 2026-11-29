@@ -14,6 +14,7 @@ struct ReviewScreen: View {
     @Query private var subscriptions: [SubscriptionItem]
     @AppStorage(Prefs.bufferWarnKey) private var bufferWarn: Double = 5
     @AppStorage(Prefs.writtenReviewKey) private var writtenReview = true
+    @State private var askingClaude = false
 
     private var hasEnded: Bool { month.endDate <= Date() }
 
@@ -41,6 +42,16 @@ struct ReviewScreen: View {
                     WrittenReviewCard(facts: facts(totals, tips))
                 }
 
+                Button {
+                    askingClaude = true
+                } label: {
+                    Label("Ask Claude about this month", systemImage: "sparkles")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                }
+                .buttonStyle(.bordered)
+                .tint(Color.pfAccent)
+
                 VStack(alignment: .leading, spacing: 8) {
                     SectionHeader(title: "Suggestions")
                     ForEach(tips) { tip in
@@ -56,6 +67,9 @@ struct ReviewScreen: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle("\(Budget.title(for: month)) review")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $askingClaude) {
+            AskClaudeSheet(month: month)
+        }
     }
 
     @ViewBuilder
@@ -266,5 +280,59 @@ struct SuggestionCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .card()
+    }
+}
+
+/// Shows exactly what will be sent, then hands it to the Claude app through the share sheet.
+struct AskClaudeSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let month: BudgetMonth
+    @Query(sort: \BudgetMonth.startDate, order: .reverse) private var months: [BudgetMonth]
+    @Query private var subscriptions: [SubscriptionItem]
+    @AppStorage(Prefs.leaveOutNamesKey) private var leaveOutNames = true
+    @State private var copied = false
+
+    private var prompt: String {
+        ClaudeInsights.prompt(month: month, months: months, subscriptions: subscriptions, leaveOutNames: leaveOutNames)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Toggle("Leave out names", isOn: $leaveOutNames)
+                } footer: {
+                    Text("Takes people’s names off items, so “Sarah’s Allowance” is sent as “Allowance”. Store names, card details, balances and bank alerts are never sent.")
+                }
+
+                Section("What Claude will see") {
+                    Text(prompt)
+                        .font(.footnote.monospaced())
+                        .textSelection(.enabled)
+                        .padding(.vertical, 4)
+                }
+
+                Section {
+                    ShareLink(item: prompt) {
+                        Label("Send to the Claude app", systemImage: "paperplane")
+                    }
+                    Button {
+                        UIPasteboard.general.string = prompt
+                        copied = true
+                    } label: {
+                        Label(copied ? "Copied" : "Copy instead", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    }
+                } footer: {
+                    Text("In the share sheet, pick Claude. Nothing leaves your phone until you do. For more privacy in Claude, go to Settings › Privacy and turn off Help improve Claude, and delete the chat when you’re done.")
+                }
+            }
+            .navigationTitle("Ask Claude")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
     }
 }
