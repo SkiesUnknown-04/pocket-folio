@@ -163,11 +163,13 @@ enum StatementImporter {
 
     /// Drops reference numbers and masked card or account numbers, keeping the readable words.
     static func cleanName(_ raw: String) -> String {
-        let words = raw.split(whereSeparator: { $0.isWhitespace }).filter { word in
-            let digits = word.filter(\.isNumber).count
-            return !word.contains("*") && digits < 5 && !(word.count >= 10 && digits >= 3)
+        let pieces: [String] = raw.components(separatedBy: .whitespacesAndNewlines)
+        let words: [String] = pieces.filter { word in
+            let digits = word.filter { $0.isNumber }.count
+            return !word.isEmpty && !word.contains("*") && digits < 5 && !(word.count >= 10 && digits >= 3)
         }
-        let joined = words.joined(separator: " ").trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
+        let joined: String = words.joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet.punctuationCharacters.union(CharacterSet.whitespaces))
         return BankAlertParser.tidy(String(joined.prefix(60)))
     }
 
