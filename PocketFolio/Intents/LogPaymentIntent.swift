@@ -51,15 +51,17 @@ struct LogBankAlertIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        guard UserDefaults.standard.bool(forKey: Prefs.bankAlertsKey),
-              let payment = BankAlertParser.parse(text) else {
+        guard UserDefaults.standard.bool(forKey: Prefs.bankAlertsKey) else { return .result() }
+        let context = PocketStore.container.mainContext
+        if let salary = BankAlertParser.salary(in: text) {
+            Budget.markIncomeReceived(amount: salary, date: Date(), context: context)
             return .result()
         }
-        let context = PocketStore.container.mainContext
+        guard let payment = BankAlertParser.parse(text) else { return .result() }
         // Apple Pay may already have logged the same purchase.
         Budget.logPayment(amount: payment.amount, merchant: payment.merchant, card: "",
                           date: Date(), source: "bankAlert", context: context,
-                          duplicateWindow: 15 * 60)
+                          duplicateWindow: 15 * 60, note: payment.note)
         return .result()
     }
 }

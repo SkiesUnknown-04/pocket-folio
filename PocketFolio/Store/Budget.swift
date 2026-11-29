@@ -269,7 +269,7 @@ enum Budget {
     @discardableResult
     static func logPayment(amount: Double, merchant: String, card: String, date: Date,
                            source: String, context: ModelContext,
-                           duplicateWindow: TimeInterval? = nil) -> Expense? {
+                           duplicateWindow: TimeInterval? = nil, note: String = "") -> Expense? {
         seedIfNeeded(context)
         guard abs(amount) > 0 else { return nil }
         if let window = duplicateWindow,
@@ -281,13 +281,36 @@ enum Budget {
         let month = self.month(containing: date, in: context)
             ?? (date >= currentStart ? ensureCurrentMonth(context) : nil)
         let expense = Expense(amount: abs(amount), merchant: merchant.trimmingCharacters(in: .whitespacesAndNewlines),
-                              date: date, source: source, card: card)
+                              note: note, date: date, source: source, card: card)
         context.insert(expense)
         if let month, let item = ruleItem(for: merchant, in: month, context: context) {
             expense.item = item
+            // A bill or savings transfer that's been paid is done.
+            if item.kind.isOneOff { item.isDone = true }
         }
         try? context.save()
         return expense
+    }
+
+    /// A salary alert: ticks the matching income in that month as received.
+    static func markIncomeReceived(amount: Double, date: Date, context: ModelContext) {
+        seedIfNeeded(context)
+        let month = self.month(containing: date, in: context) ?? ensureCurrentMonth(context)
+        let waiting = month.sortedIncomes.filter { !$0.received }
+        guard !waiting.isEmpty else { return }
+        let day = calendar.component(.day, from: date)
+        func distance(_ expected: Int) -> Int {
+            let gap = abs(expected - day)
+            return min(gap, 31 - gap)
+        }
+        // Same amount first, otherwise the income expected closest to today.
+        let pick = waiting.first { $0.amount > 0 && abs($0.amount - amount) < 1 }
+            ?? waiting.min { distance($0.expectedDay) < distance($1.expectedDay) }
+        if let pick {
+            pick.received = true
+            if pick.amount == 0 { pick.amount = amount }
+        }
+        try? context.save()
     }
 }
 

@@ -2,14 +2,28 @@ import Foundation
 import SwiftData
 
 /// Reads payments out of a bank statement saved as CSV (or tab-separated text).
-/// Works out the date, description and amount columns from the header row.
+///
+/// Built around the Emirates NBD account statement layout:
+///   Date | Details | Description | Amount | Currency | Balance | Debit/Credit | Status
+/// with a few lines above the header. Other layouts with a date column and either a
+/// debit column or an amount column (with a Debit/Credit column or signed amounts) work too.
 enum StatementImporter {
     struct Row: Identifiable {
         let id = UUID()
         let date: Date
         let description: String
         let amount: Double
+        var note: String = ""
         var isDuplicate = false
+        var include = true
+    }
+
+    struct Result {
+        var rows: [Row] = []
+        var skippedCredits = 0
+        var skippedFailed = 0
+        var skippedCardBills = 0
+        var skippedForeign = 0
     }
 
     enum Failure: Error {
@@ -17,77 +31,128 @@ enum StatementImporter {
         case noRows
     }
 
-    static func parse(_ text: String) throws -> [Row] {
-        let lines = text
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .components(separatedBy: "\n")
-            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-        guard !lines.isEmpty else { throw Failure.noRows }
+    static func parse(_ text: String) throws -> Result {
+        let table = csvRows(text)
+        guard !table.isEmpty else { throw Failure.noRows }
 
-        let delimiter = detectDelimiter(lines.prefix(15))
-        let table = lines.map { split($0, by: delimiter) }
-
-        // The header is the first row that names a date column and an amount column.
-        guard let headerIndex = table.prefix(30).firstIndex(where: { row in
+        // The header is the first row that names a date column and an amount or debit column.
+        guard let headerIndex = table.prefix(40).firstIndex(where: { row in
             let cells = row.map { $0.lowercased() }
             return cells.contains { $0.contains("date") }
                 && cells.contains { $0.contains("amount") || $0.contains("debit") || $0.contains("withdraw") }
         }) else { throw Failure.noHeader }
 
         let header = table[headerIndex].map { $0.lowercased().trimmingCharacters(in: .whitespaces) }
-        let dateColumn = header.firstIndex { $0.contains("transaction date") || $0.contains("txn date") || $0.contains("posting date") }
-            ?? header.firstIndex { $0.contains("date") && !$0.contains("value") }
-            ?? header.firstIndex { $0.contains("date") }
-        let descriptionWords = ["description", "narration", "details", "particulars", "merchant", "remarks", "transaction"]
-        let descriptionColumn = header.indices.first { index in
-            index != dateColumn && descriptionWords.contains { header[index].contains($0) }
-        }
-        let debitColumn = header.firstIndex { $0.contains("debit") || $0.contains("withdraw") || $0.contains("money out") || $0.contains("paid out") }
-        let amountColumn = header.firstIndex { $0.contains("amount") && !$0.contains("balance") }
+        func column(_ test: (String) -> Bool) -> Int? { header.firstIndex(where: test) }
+
+        let dateColumn = column { $0.contains("transaction date") || $0.contains("txn date") || $0.contains("posting date") }
+            ?? column { $0.contains("date") && !$0.contains("value") }
+            ?? column { $0.contains("date") }
+        // A Debit/Credit (or Dr/Cr, Type) column says which way the money went.
+        let typeColumn = column { ($0.contains("debit") && $0.contains("credit")) || $0 == "dr/cr" || $0 == "cr/dr" || $0 == "type" }
+        let debitColumn = column { ($0.contains("debit") || $0.contains("withdraw") || $0.contains("money out")) && !$0.contains("credit") }
+        let amountColumn = column { $0.contains("amount") && !$0.contains("balance") }
+        let statusColumn = column { $0.contains("status") }
+        let currencyColumn = column { $0.contains("currency") || $0 == "ccy" }
+        // Where the store or person is named, best first.
+        let nameColumns = ["merchant", "details", "beneficiary", "narration", "description", "particulars", "remarks"]
+            .compactMap { word in column { $0.contains(word) } }
 
         guard let dateColumn, debitColumn != nil || amountColumn != nil else { throw Failure.noHeader }
 
-        var rows: [Row] = []
-        var signed: [(Date, String, Double)] = []
+        var result = Result()
+        var signed: [Row] = []
+
         for cells in table.dropFirst(headerIndex + 1) {
-            guard dateColumn < cells.count, let date = parseDate(cells[dateColumn]) else { continue }
-            let description = descriptionColumn.flatMap { $0 < cells.count ? cells[$0] : nil }?
-                .trimmingCharacters(in: .whitespaces) ?? ""
+            func cell(_ index: Int?) -> String {
+                guard let index, index < cells.count else { return "" }
+                return cells[index].trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard let date = parseDate(cell(dateColumn)) else { continue }
+
+            let status = cell(statusColumn).lowercased()
+            if ["fail", "declin", "reject", "revers", "cancel"].contains(where: { status.contains($0) }) {
+                result.skippedFailed += 1
+                continue
+            }
+
+            let allText = cells.joined(separator: " ").lowercased()
+            // Paying the credit card bill from the account: the card's purchases are already counted.
+            if allText.contains("cc no") || allText.contains("credit card payment") || allText.contains("card payment") {
+                result.skippedCardBills += 1
+                continue
+            }
+
+            var value: Double
             if let debitColumn {
-                guard debitColumn < cells.count, let value = parseAmount(cells[debitColumn]), abs(value) > 0 else { continue }
-                rows.append(Row(date: date, description: description, amount: abs(value)))
-            } else if let amountColumn, amountColumn < cells.count, let value = parseAmount(cells[amountColumn]), value != 0 {
-                signed.append((date, description, value))
+                guard let v = parseAmount(cell(debitColumn)), abs(v) > 0 else { continue }
+                value = abs(v)
+            } else {
+                guard let v = parseAmount(cell(amountColumn)), v != 0 else { continue }
+                value = v
+            }
+
+            var note = ""
+            let currency = cell(currencyColumn).uppercased()
+            if !currency.isEmpty && currency != "AED" {
+                if currency == "USD" {
+                    note = "USD \(Money.plain(abs(value))) at \(BankAlertParser.usdToAED)"
+                    value = (value * BankAlertParser.usdToAED * 100).rounded() / 100
+                } else {
+                    result.skippedForeign += 1
+                    continue
+                }
+            }
+
+            let name = nameColumns.lazy.map { cleanName(cell($0)) }.first { !$0.isEmpty } ?? ""
+
+            if debitColumn == nil, typeColumn != nil {
+                let type = cell(typeColumn).lowercased()
+                if type.contains("credit") || type == "cr" {
+                    result.skippedCredits += 1
+                    continue
+                }
+                guard type.contains("debit") || type == "dr" else { continue }
+                result.rows.append(Row(date: date, description: name, amount: abs(value), note: note))
+            } else if debitColumn != nil {
+                result.rows.append(Row(date: date, description: name, amount: abs(value), note: note))
+            } else {
+                signed.append(Row(date: date, description: name, amount: value, note: note))
             }
         }
 
-        // One amount column: spending is the negative side when there is one.
+        // One signed amount column: spending is the negative side when there is one.
         if !signed.isEmpty {
-            let hasNegatives = signed.contains { $0.2 < 0 }
-            for (date, description, value) in signed where !hasNegatives || value < 0 {
-                rows.append(Row(date: date, description: description, amount: abs(value)))
+            let hasNegatives = signed.contains { $0.amount < 0 }
+            for row in signed {
+                if hasNegatives && row.amount > 0 {
+                    result.skippedCredits += 1
+                } else {
+                    result.rows.append(Row(date: row.date, description: row.description, amount: abs(row.amount), note: row.note))
+                }
             }
         }
 
-        guard !rows.isEmpty else { throw Failure.noRows }
-        return rows.sorted { $0.date > $1.date }
+        guard !result.rows.isEmpty else { throw Failure.noRows }
+        result.rows.sort { $0.date > $1.date }
+        return result
     }
 
-    /// Marks rows already in the app (same amount within a day).
+    /// Marks rows already in the app (same amount within a day and a half) and leaves them out.
     static func markDuplicates(_ rows: [Row], context: ModelContext) -> [Row] {
         rows.map { row in
             var copy = row
             copy.isDuplicate = Budget.likelyDuplicate(amount: row.amount, date: row.date, within: 36 * 3_600, context: context) != nil
+            copy.include = !copy.isDuplicate
             return copy
         }
     }
 
     static func importRows(_ rows: [Row], context: ModelContext) -> Int {
         var added = 0
-        for row in rows where !row.isDuplicate {
+        for row in rows where row.include {
             if Budget.logPayment(amount: row.amount, merchant: row.description, card: "", date: row.date,
-                                 source: "statement", context: context) != nil {
+                                 source: "statement", context: context, note: row.note) != nil {
                 added += 1
             }
         }
@@ -96,42 +161,68 @@ enum StatementImporter {
 
     // MARK: Helpers
 
-    private static func detectDelimiter(_ lines: ArraySlice<String>) -> Character {
-        let candidates: [Character] = [",", ";", "\t", "|"]
-        return candidates.max { a, b in
-            lines.reduce(0) { $0 + $1.filter { $0 == a }.count } < lines.reduce(0) { $0 + $1.filter { $0 == b }.count }
-        } ?? ","
+    /// Drops reference numbers and masked card or account numbers, keeping the readable words.
+    static func cleanName(_ raw: String) -> String {
+        let words = raw.split(whereSeparator: { $0.isWhitespace }).filter { word in
+            let digits = word.filter(\.isNumber).count
+            return !word.contains("*") && digits < 5 && !(word.count >= 10 && digits >= 3)
+        }
+        let joined = words.joined(separator: " ").trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
+        return BankAlertParser.tidy(String(joined.prefix(60)))
     }
 
-    /// Splits one line, keeping delimiters inside quotes.
-    private static func split(_ line: String, by delimiter: Character) -> [String] {
-        var cells: [String] = []
-        var current = ""
+    /// Splits CSV text into rows, keeping delimiters and line breaks inside quotes.
+    static func csvRows(_ text: String) -> [[String]] {
+        let normalised = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let sample = normalised.prefix(4_000)
+        let candidates: [Character] = [",", ";", "\t", "|"]
+        let delimiter: Character = candidates.max { a, b in
+            sample.filter { $0 == a }.count < sample.filter { $0 == b }.count
+        } ?? ","
+
+        var rows: [[String]] = []
+        var row: [String] = []
+        var cell = ""
         var inQuotes = false
-        var previous: Character?
-        for ch in line {
-            if ch == "\"" {
-                if inQuotes && previous == "\"" {
-                    current.append("\"")
-                    previous = nil
-                    continue
+        var chars = Array(normalised)
+        if chars.first == "\u{FEFF}" { chars.removeFirst() }
+        var i = 0
+        while i < chars.count {
+            let ch = chars[i]
+            if inQuotes {
+                if ch == "\"" {
+                    if i + 1 < chars.count && chars[i + 1] == "\"" {
+                        cell.append("\"")
+                        i += 1
+                    } else {
+                        inQuotes = false
+                    }
+                } else {
+                    cell.append(ch)
                 }
-                inQuotes.toggle()
-            } else if ch == delimiter && !inQuotes {
-                cells.append(current.trimmingCharacters(in: .whitespaces))
-                current = ""
+            } else if ch == "\"" {
+                inQuotes = true
+            } else if ch == delimiter {
+                row.append(cell)
+                cell = ""
+            } else if ch == "\n" {
+                row.append(cell)
+                if row.contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) { rows.append(row) }
+                row = []
+                cell = ""
             } else {
-                current.append(ch)
+                cell.append(ch)
             }
-            previous = ch
+            i += 1
         }
-        cells.append(current.trimmingCharacters(in: .whitespaces))
-        return cells
+        row.append(cell)
+        if row.contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) { rows.append(row) }
+        return rows
     }
 
     private static let dateFormats = [
-        "dd/MM/yyyy", "d/M/yyyy", "dd-MM-yyyy", "d-M-yyyy", "yyyy-MM-dd", "dd.MM.yyyy",
         "dd MMM yyyy", "d MMM yyyy", "dd-MMM-yyyy", "d-MMM-yyyy", "dd MMM yy", "dd-MMM-yy",
+        "dd/MM/yyyy", "d/M/yyyy", "dd-MM-yyyy", "d-M-yyyy", "yyyy-MM-dd", "dd.MM.yyyy",
         "dd/MM/yy", "d/M/yy", "MMM d, yyyy", "yyyy/MM/dd"
     ]
 
@@ -147,9 +238,9 @@ enum StatementImporter {
     static func parseDate(_ raw: String) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return nil }
-        // Drop a time part ("12/11/2026 14:05").
         var candidates = [trimmed]
-        if let space = trimmed.firstIndex(of: " "), trimmed[space...].contains(":") {
+        // Drop a time part ("29 Nov 2026 14:05", "2026-11-29T14:05").
+        if trimmed.contains(":"), let space = trimmed.lastIndex(of: " ") {
             candidates.append(String(trimmed[..<space]))
         }
         if trimmed.count > 10, trimmed.contains("T") {
@@ -171,8 +262,7 @@ enum StatementImporter {
             negative = true
             text = String(text.dropFirst().dropLast())
         }
-        let upper = text.uppercased()
-        if upper.hasSuffix("DR") { negative = true }
+        if text.uppercased().hasSuffix("DR") { negative = true }
         if text.hasPrefix("-") || text.hasPrefix("−") { negative = true }
         let digits = text.filter { $0.isNumber || $0 == "." }
         guard !digits.isEmpty, let value = Double(digits) else { return nil }

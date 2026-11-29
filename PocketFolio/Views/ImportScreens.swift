@@ -27,11 +27,18 @@ struct BankAlertsSetupView: View {
                 TextField("Paste an alert to test it", text: $sample, axis: .vertical)
                     .lineLimit(2...6)
                 if !sample.isEmpty {
-                    if let payment = BankAlertParser.parse(sample) {
+                    if let salary = BankAlertParser.salary(in: sample) {
+                        LabeledContent("Salary", value: Money.aed(salary))
+                        Text("This would tick the matching income as received.")
+                            .foregroundStyle(.secondary)
+                    } else if let payment = BankAlertParser.parse(sample) {
                         LabeledContent("Amount", value: Money.aed(payment.amount))
                         LabeledContent("Store", value: payment.merchant.isEmpty ? "Not found" : payment.merchant)
+                        if !payment.note.isEmpty {
+                            Text(payment.note).font(.footnote).foregroundStyle(.secondary)
+                        }
                     } else {
-                        Text("This doesn’t look like a payment, so it would be skipped.")
+                        Text("This isn’t a payment that went through (declined, a code, money coming in, or a currency other than AED or USD), so it would be skipped.")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -61,11 +68,12 @@ struct StatementImportView: View {
     @Environment(\.modelContext) private var context
     @State private var picking = false
     @State private var rows: [StatementImporter.Row] = []
+    @State private var skippedNote = ""
     @State private var fileName = ""
     @State private var message: String?
     @State private var imported: Int?
 
-    private var newRows: [StatementImporter.Row] { rows.filter { !$0.isDuplicate } }
+    private var chosen: Int { rows.filter(\.include).count }
 
     var body: some View {
         List {
@@ -76,7 +84,7 @@ struct StatementImportView: View {
                     Label(rows.isEmpty ? "Choose a statement file" : "Choose another file", systemImage: "doc.badge.plus")
                 }
             } footer: {
-                Text("Download your statement as CSV (or Excel saved as CSV) and pick it here. It’s read on this iPhone and not uploaded anywhere. Payments come in as “to sort” unless a merchant rule matches, and ones already in the app are skipped.")
+                Text("Download your statement, save it as CSV (in Numbers: File › Export To › CSV; in Google Sheets: File › Download › CSV) and pick it here. It’s read on this iPhone and not uploaded anywhere.")
             }
 
             if let message {
@@ -87,7 +95,8 @@ struct StatementImportView: View {
 
             if let imported {
                 Section {
-                    Label(imported == 1 ? "Added 1 payment." : "Added \(imported) payments.", systemImage: "checkmark.circle.fill")
+                    Label(imported == 1 ? "Added 1 payment. Sort it on the Month tab." : "Added \(imported) payments. Sort them on the Month tab.",
+                          systemImage: "checkmark.circle.fill")
                         .foregroundStyle(Color.pfGood)
                 }
             }
@@ -98,37 +107,29 @@ struct StatementImportView: View {
                         imported = StatementImporter.importRows(rows, context: context)
                         rows = []
                     } label: {
-                        Text(newRows.count == 1 ? "Add 1 payment" : "Add \(newRows.count) payments")
+                        Text(chosen == 1 ? "Add 1 payment" : "Add \(chosen) payments")
                             .font(.headline)
                     }
-                    .disabled(newRows.isEmpty)
+                    .disabled(chosen == 0)
                 } header: {
                     Text(fileName)
                 } footer: {
-                    let skipped = rows.count - newRows.count
-                    Text(skipped == 0 ? "None of these are in the app yet." : "\(skipped) already in the app will be skipped.")
+                    Text(skippedNote)
                 }
 
-                Section("Found in the file") {
-                    ForEach(rows) { row in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(row.description.isEmpty ? "Payment" : row.description)
-                                    .lineLimit(1)
-                                Text(row.date.formatted(date: .abbreviated, time: .omitted))
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            VStack(alignment: .trailing, spacing: 2) {
-                                Text(Money.aed(row.amount)).monospacedDigit()
-                                if row.isDuplicate {
-                                    Text("Already in").font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
+                Section {
+                    ForEach($rows) { $row in
+                        Button {
+                            row.include.toggle()
+                        } label: {
+                            StatementRowView(row: row)
                         }
-                        .opacity(row.isDuplicate ? 0.5 : 1)
+                        .buttonStyle(.plain)
                     }
+                } header: {
+                    Text("Found in the file")
+                } footer: {
+                    Text("Tap a payment to leave it out or put it back. Ones that look like they’re already in the app start left out.")
                 }
             }
         }
@@ -144,6 +145,7 @@ struct StatementImportView: View {
         imported = nil
         message = nil
         rows = []
+        skippedNote = ""
         guard case let .success(url) = result else { return }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -157,11 +159,44 @@ struct StatementImportView: View {
             ?? String(data: data, encoding: .windowsCP1252)
             ?? ""
         do {
-            rows = StatementImporter.markDuplicates(try StatementImporter.parse(text), context: context)
+            let parsed = try StatementImporter.parse(text)
+            rows = StatementImporter.markDuplicates(parsed.rows, context: context)
+            var notes: [String] = []
+            if parsed.skippedCredits > 0 { notes.append("\(parsed.skippedCredits) money in") }
+            if parsed.skippedFailed > 0 { notes.append("\(parsed.skippedFailed) failed") }
+            if parsed.skippedCardBills > 0 { notes.append("\(parsed.skippedCardBills) credit card bill payments, since the card’s purchases are counted on their own") }
+            if parsed.skippedForeign > 0 { notes.append("\(parsed.skippedForeign) in other currencies") }
+            skippedNote = notes.isEmpty ? "" : "Left out: " + notes.joined(separator: ", ") + "."
         } catch StatementImporter.Failure.noHeader {
-            message = "Couldn’t find the date and amount columns in this file. Send me the header row and I’ll teach the app your bank’s layout."
+            message = "Couldn’t find the date and amount columns in this file. Send me the header row and I’ll teach the app this layout."
         } catch {
             message = "No payments found in this file."
         }
+    }
+}
+
+struct StatementRowView: View {
+    let row: StatementImporter.Row
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: row.include ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(row.include ? Color.pfAccent : Color(.tertiaryLabel))
+                .font(.title3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.description.isEmpty ? "Payment" : row.description)
+                    .lineLimit(1)
+                Text(row.isDuplicate
+                     ? "\(row.date.formatted(date: .abbreviated, time: .omitted)) · looks already in the app"
+                     : row.date.formatted(date: .abbreviated, time: .omitted))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(Money.aed(row.amount)).monospacedDigit()
+        }
+        .contentShape(Rectangle())
+        .opacity(row.include ? 1 : 0.55)
+        .accessibilityAddTraits(row.include ? .isSelected : [])
     }
 }

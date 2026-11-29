@@ -144,6 +144,7 @@ struct AddExpenseView: View {
         expense.note = note
         expense.date = date
         expense.item = selectedItem
+        if let item = selectedItem, item.kind.isOneOff { item.isDone = true }
         if remember, let item = selectedItem, !trimmedMerchant.isEmpty {
             Budget.remember(merchant: trimmedMerchant, item: item, context: context)
         }
