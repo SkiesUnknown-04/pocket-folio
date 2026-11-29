@@ -44,9 +44,9 @@ struct AddExpenseView: View {
                             .focused($amountFocused)
                             .accessibilityLabel("Amount in AED")
                     }
-                    if let existing, existing.sourceRaw == "applePay" {
-                        Label(existing.card.isEmpty ? "From Apple Pay" : "From Apple Pay · \(existing.card)",
-                              systemImage: "creditcard")
+                    if let existing, let source = PaymentSource(raw: existing.sourceRaw) {
+                        Label(existing.card.isEmpty ? source.label : "\(source.label) · \(existing.card)",
+                              systemImage: source.icon)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -183,6 +183,16 @@ struct ItemDetailView: View {
                 Text("Changing the plan here only affects this month. Change it in the Plan tab for the months after.")
             }
 
+            if Subscriptions.isSubscriptionsName(item.name) {
+                Section {
+                    NavigationLink {
+                        SubscriptionsScreen()
+                    } label: {
+                        Label("Subscriptions", systemImage: "repeat")
+                    }
+                }
+            }
+
             Section("Payments") {
                 let payments = item.sortedExpenses
                 if payments.isEmpty {
@@ -238,14 +248,29 @@ struct PaymentRow: View {
                     .lineLimit(1)
             }
             Spacer()
-            if expense.sourceRaw == "applePay" {
-                Image(systemName: "creditcard")
+            if let source = PaymentSource(raw: expense.sourceRaw) {
+                Image(systemName: source.icon)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .accessibilityLabel("Apple Pay")
+                    .accessibilityLabel(source.label)
             }
             Text(Money.aed(expense.amount)).monospacedDigit()
         }
         .contentShape(Rectangle())
+    }
+}
+
+/// Where an automatically logged payment came from.
+struct PaymentSource {
+    let label: String
+    let icon: String
+
+    init?(raw: String) {
+        switch raw {
+        case "applePay": label = "From Apple Pay"; icon = "creditcard"
+        case "bankAlert": label = "From a bank alert"; icon = "bell.badge"
+        case "statement": label = "From your statement"; icon = "doc.text"
+        default: return nil
+        }
     }
 }

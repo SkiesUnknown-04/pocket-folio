@@ -239,6 +239,82 @@ final class Expense {
     }
 }
 
+enum BillingCycle: String, CaseIterable, Identifiable {
+    case weekly, monthly, quarterly, yearly
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .weekly: return "Weekly"
+        case .monthly: return "Monthly"
+        case .quarterly: return "Every 3 months"
+        case .yearly: return "Yearly"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .weekly: return "week"
+        case .monthly: return "month"
+        case .quarterly: return "3 months"
+        case .yearly: return "year"
+        }
+    }
+
+    var component: Calendar.Component {
+        switch self {
+        case .weekly: return .day
+        case .monthly, .quarterly: return .month
+        case .yearly: return .year
+        }
+    }
+
+    var step: Int {
+        switch self {
+        case .weekly: return 7
+        case .monthly: return 1
+        case .quarterly: return 3
+        case .yearly: return 1
+        }
+    }
+}
+
+/// A subscription paid from the Cyber pocket.
+@Model
+final class SubscriptionItem {
+    var uid: UUID = UUID()
+    var name: String = ""
+    var price: Double = 0
+    var cycleRaw: String = "monthly"
+    var nextRenewal: Date = Date()
+    var isActive: Bool = true
+    var note: String = ""
+
+    init(name: String, price: Double, cycle: BillingCycle, nextRenewal: Date) {
+        self.uid = UUID()
+        self.name = name
+        self.price = price
+        self.cycleRaw = cycle.rawValue
+        self.nextRenewal = nextRenewal
+    }
+
+    var cycle: BillingCycle {
+        get { BillingCycle(rawValue: cycleRaw) ?? .monthly }
+        set { cycleRaw = newValue.rawValue }
+    }
+
+    /// What it costs per month on average.
+    var monthlyCost: Double {
+        switch cycle {
+        case .weekly: return price * 52 / 12
+        case .monthly: return price
+        case .quarterly: return price / 3
+        case .yearly: return price / 12
+        }
+    }
+}
+
 /// "ENOC always goes in Car Costs."
 @Model
 final class MerchantRule {

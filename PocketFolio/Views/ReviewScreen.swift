@@ -11,7 +11,9 @@ struct ReviewScreen: View {
     @Query(sort: \PlanItem.order) private var plan: [PlanItem]
     @Query(sort: \IncomeSource.order) private var incomes: [IncomeSource]
     @Query private var expenses: [Expense]
+    @Query private var subscriptions: [SubscriptionItem]
     @AppStorage(Prefs.bufferWarnKey) private var bufferWarn: Double = 5
+    @AppStorage(Prefs.writtenReviewKey) private var writtenReview = true
 
     private var hasEnded: Bool { month.endDate <= Date() }
 
@@ -23,7 +25,8 @@ struct ReviewScreen: View {
             plan: plan,
             incomePlan: incomes.reduce(0) { $0 + $1.amount },
             unsortedCount: expenses.filter { $0.item == nil }.count,
-            bufferWarnPercent: bufferWarn)
+            bufferWarnPercent: bufferWarn,
+            subscriptions: subscriptions)
 
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -33,6 +36,10 @@ struct ReviewScreen: View {
                     .padding(.horizontal, 4)
 
                 ReviewSummary(totals: totals, movedToSavings: month.movedToSavings)
+
+                if writtenReview && MonthWriter.isAvailable {
+                    WrittenReviewCard(facts: facts(totals, tips))
+                }
 
                 VStack(alignment: .leading, spacing: 8) {
                     SectionHeader(title: "Suggestions")
@@ -82,6 +89,24 @@ struct ReviewScreen: View {
         }
     }
 
+    /// Plain facts handed to the on-device model. Every number comes from the month.
+    private func facts(_ t: MonthTotals, _ tips: [Suggestion]) -> String {
+        var lines = [
+            "Month: \(Budget.title(for: month)) (\(Budget.rangeText(for: month)))",
+            "Income expected: \(Money.aed(t.income)); received so far: \(Money.aed(t.incomeReceived))",
+            "Planned to go out: \(Money.aed(t.planned)); actually out: \(Money.aed(t.spent))",
+            "Still left in day-to-day budgets: \(Money.aed(t.leftToSpend))",
+            "Buffer in the plan (income minus planned): \(Money.aed(t.buffer))"
+        ]
+        for group in ItemGroup.allCases {
+            lines.append("\(group.title): \(Money.aed(t.spentByGroup[group] ?? 0)) out of \(Money.aed(t.plannedByGroup[group] ?? 0)) planned")
+        }
+        for tip in tips where tip.tone != .good {
+            lines.append("Worth noting — \(tip.title): \(tip.message)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     private func perform(_ action: Suggestion.Action) {
         switch action {
         case let .raisePlan(planItemID, amount):
@@ -92,6 +117,59 @@ struct ReviewScreen: View {
             month.movedToSavings = amount
         }
         try? context.save()
+    }
+}
+
+struct WrittenReviewCard: View {
+    let facts: String
+    @State private var text: String?
+    @State private var loading = false
+    @State private var failed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Written on your iPhone", systemImage: "iphone")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.pfHeroMint)
+                Spacer()
+                if text != nil || failed {
+                    Button {
+                        Task { await write() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .tint(Color.pfHeroMint)
+                    .accessibilityLabel("Write it again")
+                }
+            }
+            if let text {
+                Text(text)
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if loading {
+                HStack(spacing: 8) {
+                    ProgressView().tint(.white)
+                    Text("Writing…").foregroundStyle(.white.opacity(0.75))
+                }
+            } else if failed {
+                Text("Couldn’t write the review this time.")
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.pfHero))
+        .task(id: facts) { await write() }
+    }
+
+    private func write() async {
+        loading = true
+        failed = false
+        let result = await MonthWriter.write(facts: facts)
+        text = result
+        failed = result == nil
+        loading = false
     }
 }
 

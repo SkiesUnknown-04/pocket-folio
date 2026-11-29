@@ -7,6 +7,9 @@ enum Prefs {
     static let bufferWarnKey = "bufferWarnPercent"
     static let faceIDKey = "faceIDLock"
     static let seededKey = "seededPlan"
+    static let remindRenewalsKey = "remindRenewals"
+    static let bankAlertsKey = "bankAlerts"
+    static let writtenReviewKey = "writtenReview"
 
     /// The day each budget month starts on (1–28).
     static var startDay: Int {
@@ -24,7 +27,7 @@ enum PocketStore {
     static let container: ModelContainer = {
         let schema = Schema([
             PlanItem.self, IncomeSource.self, BudgetMonth.self, MonthItem.self,
-            MonthIncome.self, Expense.self, MerchantRule.self
+            MonthIncome.self, Expense.self, MerchantRule.self, SubscriptionItem.self
         ])
         let config = ModelConfiguration(schema: schema, cloudKitDatabase: .none)
         do {
@@ -253,16 +256,34 @@ enum Budget {
         }
     }
 
-    /// Adds a payment (from Apple Pay or elsewhere) and sorts it if a merchant rule matches.
+    /// A payment already logged for the same amount close to the same time
+    /// (the same purchase arriving from Apple Pay and from a bank alert, for example).
+    static func likelyDuplicate(amount: Double, date: Date, within seconds: TimeInterval,
+                                context: ModelContext) -> Expense? {
+        let all = (try? context.fetch(FetchDescriptor<Expense>())) ?? []
+        return all.first { abs($0.amount - abs(amount)) < 0.01 && abs($0.date.timeIntervalSince(date)) <= seconds }
+    }
+
+    /// Adds a payment (from Apple Pay, a bank alert or a statement) and sorts it if a merchant rule matches.
+    /// Returns nil when it was skipped as a duplicate.
     @discardableResult
     static func logPayment(amount: Double, merchant: String, card: String, date: Date,
-                           source: String, context: ModelContext) -> Expense {
+                           source: String, context: ModelContext,
+                           duplicateWindow: TimeInterval? = nil) -> Expense? {
         seedIfNeeded(context)
-        let month = self.month(containing: date, in: context) ?? ensureCurrentMonth(context, now: date)
+        guard abs(amount) > 0 else { return nil }
+        if let window = duplicateWindow,
+           likelyDuplicate(amount: amount, date: date, within: window, context: context) != nil {
+            return nil
+        }
+        // Only sort into a month that exists; older payments wait unsorted instead of creating past months.
+        let currentStart = periodStart(containing: Date(), startDay: Prefs.startDay)
+        let month = self.month(containing: date, in: context)
+            ?? (date >= currentStart ? ensureCurrentMonth(context) : nil)
         let expense = Expense(amount: abs(amount), merchant: merchant.trimmingCharacters(in: .whitespacesAndNewlines),
                               date: date, source: source, card: card)
         context.insert(expense)
-        if let item = ruleItem(for: merchant, in: month, context: context) {
+        if let month, let item = ruleItem(for: merchant, in: month, context: context) {
             expense.item = item
         }
         try? context.save()

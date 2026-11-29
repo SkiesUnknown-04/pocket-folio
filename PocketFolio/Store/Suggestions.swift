@@ -22,8 +22,26 @@ enum SuggestionEngine {
                             plan: [PlanItem],
                             incomePlan: Double,
                             unsortedCount: Int,
-                            bufferWarnPercent: Double) -> [Suggestion] {
+                            bufferWarnPercent: Double,
+                            subscriptions: [SubscriptionItem] = []) -> [Suggestion] {
         var out: [Suggestion] = []
+
+        let renewing = Subscriptions.upcoming(subscriptions, within: 7)
+        if !renewing.isEmpty {
+            let list = renewing.prefix(4).map {
+                "\($0.name) (\(Money.aed($0.price)), \($0.nextRenewal.formatted(.dateTime.day().month(.abbreviated))))"
+            }.joined(separator: ", ")
+            let more = renewing.count > 4 ? " and \(renewing.count - 4) more" : ""
+            out.append(Suggestion(tone: .idea, title: "Renewing this week",
+                                  message: "\(list)\(more). Cancel any you don’t use before they renew."))
+        }
+        if let cyber = Subscriptions.planItem(in: plan) {
+            let monthly = subscriptions.filter(\.isActive).reduce(0) { $0 + $1.monthlyCost }
+            if monthly > cyber.amount + 0.5 {
+                out.append(Suggestion(tone: .watch, title: "Subscriptions",
+                                      message: "They cost \(Money.aed(monthly)) a month, \(Money.aed(monthly - cyber.amount)) more than the \(cyber.name) plan of \(Money.aed(cyber.amount))."))
+            }
+        }
 
         if unsortedCount > 0 {
             let noun = unsortedCount == 1 ? "payment still needs" : "payments still need"

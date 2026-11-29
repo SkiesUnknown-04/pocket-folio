@@ -12,7 +12,10 @@ struct SettingsScreen: View {
     @AppStorage(Prefs.startDayKey) private var startDay = 25
     @AppStorage(Prefs.bufferWarnKey) private var bufferWarn: Double = 5
     @AppStorage(Prefs.faceIDKey) private var faceIDLock = false
+    @AppStorage(Prefs.bankAlertsKey) private var bankAlerts = false
+    @AppStorage(Prefs.writtenReviewKey) private var writtenReview = true
     @Query private var rules: [MerchantRule]
+    @Query private var subscriptions: [SubscriptionItem]
     @State private var backup: BackupLink?
     @State private var backupError = false
 
@@ -36,6 +39,20 @@ struct SettingsScreen: View {
                 } label: {
                     Label("Log Apple Pay payments", systemImage: "creditcard")
                 }
+                NavigationLink {
+                    BankAlertsSetupView()
+                } label: {
+                    LabeledContent {
+                        Text(bankAlerts ? "On" : "Off")
+                    } label: {
+                        Label("Bank alerts", systemImage: "bell.badge")
+                    }
+                }
+                NavigationLink {
+                    StatementImportView()
+                } label: {
+                    Label("Import a statement", systemImage: "doc.text")
+                }
             }
 
             Section("Sorting") {
@@ -44,14 +61,25 @@ struct SettingsScreen: View {
                 } label: {
                     LabeledContent("Merchant rules", value: "\(rules.count)")
                 }
+                NavigationLink {
+                    SubscriptionsScreen()
+                } label: {
+                    LabeledContent("Subscriptions in Cyber", value: "\(subscriptions.filter(\.isActive).count)")
+                }
             }
 
             Section {
                 Stepper(value: $bufferWarn, in: 1...30, step: 1) {
                     Text("Warn when buffer is under \(Int(bufferWarn))%")
                 }
+                Toggle("Written monthly review", isOn: $writtenReview)
+                    .disabled(!MonthWriter.isAvailable)
             } header: {
                 Text("Suggestions")
+            } footer: {
+                Text(MonthWriter.isAvailable
+                     ? "A short review of each month, written by Apple Intelligence on this iPhone. Nothing is sent out."
+                     : "The written review needs an iPhone with Apple Intelligence switched on. The suggestions work without it.")
             }
 
             Section {

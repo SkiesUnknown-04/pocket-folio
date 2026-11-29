@@ -26,8 +26,40 @@ struct LogPaymentIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         let context = PocketStore.container.mainContext
+        // A bank alert for the same purchase may already have logged it.
         Budget.logPayment(amount: amount, merchant: merchant, card: card ?? "",
-                          date: Date(), source: "applePay", context: context)
+                          date: Date(), source: "applePay", context: context,
+                          duplicateWindow: 15 * 60)
+        return .result()
+    }
+}
+
+/// Used by a Shortcuts automation on the bank app's notifications (or SMS).
+/// Reads the amount and store from the alert; the alert text itself isn't kept.
+struct LogBankAlertIntent: AppIntent {
+    static var title: LocalizedStringResource = "Log Bank Alert"
+    static var description = IntentDescription(
+        "Reads the amount and store from a bank payment alert and adds it to Pocket Folio. Only the amount, store and time are kept.")
+    static var openAppWhenRun: Bool = false
+
+    @Parameter(title: "Alert text")
+    var text: String
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Log the payment in \(\.$text)")
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        guard UserDefaults.standard.bool(forKey: Prefs.bankAlertsKey),
+              let payment = BankAlertParser.parse(text) else {
+            return .result()
+        }
+        let context = PocketStore.container.mainContext
+        // Apple Pay may already have logged the same purchase.
+        Budget.logPayment(amount: payment.amount, merchant: payment.merchant, card: "",
+                          date: Date(), source: "bankAlert", context: context,
+                          duplicateWindow: 15 * 60)
         return .result()
     }
 }

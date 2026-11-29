@@ -11,6 +11,10 @@ Your monthly budget on iPhone: plan the month, track what actually goes out, and
 - **Plan**: the template each new month is copied from. Fixed expenses (Simple or Tracked), transfers to pockets (Spending or Savings) and separate budgets. Changes apply from the next month, or tap **Use this plan for the current month**. You can also change an item's plan for one month from the item itself.
 - **Review**: planned against spent for each part of the budget, then suggestions worked out from your numbers (items that went over, items that keep running over their plan with a button to raise it, leftovers to move to savings, a thin buffer, bills not marked paid, payments still to sort). Close the month when you're done.
 - **History**: every month, with a chart of what went out.
+- **Subscriptions** (Settings, or the Cyber item): each subscription with its price, how often it's billed and the next renewal. Shows the monthly total against the Cyber plan, an optional reminder at 10:00 the day before each renewal, and a "renewing this week" note in the review.
+- **Written monthly review**: on iPhones with Apple Intelligence, the review starts with a short summary written on the phone from the month's numbers. Nothing is sent out.
+- **Bank alerts** (off by default): a Shortcuts automation on the bank app's notifications (iOS 27) or its text messages hands the alert to **Log Bank Alert**. Only the amount, store and time are kept. A purchase that also came through Apple Pay is counted once. Settings → Bank alerts has a test box to paste an alert into.
+- **Statement import**: pick a CSV statement; the app finds the date, description and amount columns, shows what it found, skips payments already in the app and adds the rest to sort.
 - **Privacy**: no bank login, no account, no server. Optional Face ID lock, the screen is hidden in the app switcher, and **Export a backup** saves everything as a JSON file.
 
 ## Logging Apple Pay payments
