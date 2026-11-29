@@ -5,6 +5,7 @@ struct Suggestion: Identifiable {
     enum Action {
         case raisePlan(planItemID: UUID, to: Double)
         case moveLeftovers(amount: Double)
+        case addPlanItem(name: String, amount: Double)
     }
 
     let id = UUID()
@@ -79,6 +80,21 @@ enum SuggestionEngine {
                                           actionTitle: "Raise plan to \(Money.aed(target))"))
                 }
             }
+        }
+
+        let untrackedNow = BalanceEngine.untracked(in: month)
+        if untrackedNow > 0.5 {
+            out.append(Suggestion(tone: .watch, title: "Untracked spending",
+                                  message: "\(Money.aed(untrackedNow)) went out this month without being logged (found by a balance check)."))
+        }
+        let untrackedMonths = recent.map { BalanceEngine.untracked(in: $0) }.filter { $0 > 0.5 }
+        if untrackedMonths.count >= 2 && !plan.contains(where: { $0.name == "Other" }) {
+            let average = untrackedMonths.reduce(0, +) / Double(untrackedMonths.count)
+            let target = (average / 50).rounded(.up) * 50
+            out.append(Suggestion(tone: .idea, title: "Plan for it",
+                                  message: "Untracked spending showed up in \(untrackedMonths.count) of the last \(recent.count) months, about \(Money.aed(average)) each time. Plan it as an “Other” budget so it stops eating your buffer?",
+                                  action: .addPlanItem(name: "Other", amount: target),
+                                  actionTitle: "Add “Other” at \(Money.aed(target))"))
         }
 
         let totals = MonthTotals(month)

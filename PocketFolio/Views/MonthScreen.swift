@@ -47,6 +47,7 @@ struct MonthDetail: View {
     @State private var detailItem: MonthItem?
     @State private var justPaid: MonthItem?
     @State private var paidTick = 0
+    @State private var checkingBalance = false
 
     private func markPaid(_ item: MonthItem) {
         withAnimation(.snappy) { Bills.markPaid(item) }
@@ -73,6 +74,8 @@ struct MonthDetail: View {
                 }
 
                 HeroCard(month: month)
+
+                BalanceCard { checkingBalance = true }
 
                 if !unsorted.isEmpty {
                     InboxCard(expenses: unsorted) { expense in
@@ -144,6 +147,9 @@ struct MonthDetail: View {
         }
         .navigationDestination(item: $detailItem) { item in
             ItemDetailView(item: item)
+        }
+        .sheet(isPresented: $checkingBalance) {
+            BalanceCheckSheet()
         }
     }
 }
@@ -352,7 +358,7 @@ struct IncomeCheckRow: View {
             Text(Money.aed(income.amount)).monospacedDigit()
                 .foregroundStyle(income.received ? Color.secondary : Color.primary)
             if income.received {
-                Button("Undo") { withAnimation(.snappy) { income.received = false } }
+                Button("Undo") { withAnimation(.snappy) { income.received = false; income.receivedAt = nil } }
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .frame(minWidth: 44, minHeight: 44)
@@ -360,7 +366,7 @@ struct IncomeCheckRow: View {
                     .accessibilityLabel("Undo \(income.name) received")
             } else {
                 PillButton(title: "Received", tint: .pfGood) {
-                    withAnimation(.snappy) { income.received = true }
+                    withAnimation(.snappy) { income.received = true; income.receivedAt = Date() }
                 }
                 .accessibilityLabel("Mark \(income.name) received")
             }

@@ -14,6 +14,7 @@ struct SettingsScreen: View {
     @AppStorage(Prefs.faceIDKey) private var faceIDLock = false
     @AppStorage(Prefs.bankAlertsKey) private var bankAlerts = false
     @AppStorage(Prefs.writtenReviewKey) private var writtenReview = true
+    @AppStorage(Prefs.balanceReminderKey) private var balanceReminder = false
     @Query private var rules: [MerchantRule]
     @Query private var subscriptions: [SubscriptionItem]
     @State private var backup: BackupLink?
@@ -74,6 +75,7 @@ struct SettingsScreen: View {
                 }
                 Toggle("Written monthly review", isOn: $writtenReview)
                     .disabled(!MonthWriter.isAvailable)
+                Toggle("Sunday balance check reminder", isOn: $balanceReminder)
             } header: {
                 Text("Suggestions")
             } footer: {
@@ -98,6 +100,16 @@ struct SettingsScreen: View {
         .navigationTitle("Settings")
         .sheet(item: $backup) { link in
             ShareSheet(items: [link.url])
+        }
+        .onChange(of: balanceReminder) { _, isOn in
+            if isOn {
+                RenewalReminders.requestPermission { granted in
+                    if !granted { balanceReminder = false }
+                    BalanceReminder.set(granted)
+                }
+            } else {
+                BalanceReminder.set(false)
+            }
         }
         .alert("Couldn’t make the backup", isPresented: $backupError) {
             Button("OK", role: .cancel) {}

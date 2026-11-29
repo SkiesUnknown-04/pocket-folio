@@ -115,6 +115,9 @@ struct ReviewScreen: View {
             }
         case let .moveLeftovers(amount):
             month.movedToSavings = amount
+        case let .addPlanItem(name, amount):
+            let next = (plan.map(\.order).max() ?? -1) + 1
+            context.insert(PlanItem(name: name, group: .separate, kind: .budget, amount: amount, order: next))
         }
         try? context.save()
     }

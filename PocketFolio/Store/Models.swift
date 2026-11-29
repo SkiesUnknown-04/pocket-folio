@@ -210,6 +210,8 @@ final class MonthIncome {
     var amount: Double = 0
     var expectedDay: Int = 25
     var received: Bool = false
+    /// When it was ticked as received (used by the balance check).
+    var receivedAt: Date?
     var order: Int = 0
     var month: BudgetMonth?
 
@@ -338,4 +340,26 @@ final class MerchantRule {
         self.planItemID = planItemID
         self.itemName = itemName
     }
+}
+
+/// What the bank showed at a moment in time. A starting point (isBaseline) is what later checks compare with.
+@Model
+final class BalanceCheck {
+    var uid: UUID = UUID()
+    var date: Date = Date()
+    var accountBalance: Double = 0
+    var cardOwed: Double = 0
+    var isBaseline: Bool = false
+    /// Expected minus actual when the check was made (positive: money not tracked).
+    var gap: Double = 0
+
+    init(date: Date, accountBalance: Double, cardOwed: Double) {
+        self.uid = UUID()
+        self.date = date
+        self.accountBalance = accountBalance
+        self.cardOwed = cardOwed
+    }
+
+    /// Account minus what's owed on the card.
+    var net: Double { accountBalance - cardOwed }
 }

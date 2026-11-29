@@ -1,0 +1,127 @@
+import Foundation
+import SwiftData
+import UserNotifications
+
+/// What should be in the bank since the starting point, from what the app has tracked.
+struct BalanceComparison {
+    let baseline: BalanceCheck
+    var incomeReceived: Double = 0
+    var billsPaid: Double = 0
+    var spendingLogged: Double = 0
+    var movedToSavings: Double = 0
+
+    var expected: Double {
+        baseline.net + incomeReceived - billsPaid - spendingLogged - movedToSavings
+    }
+}
+
+enum BalanceEngine {
+    /// Within this many dirhams counts as matching.
+    static let tolerance: Double = 5
+
+    static func allChecks(_ context: ModelContext) -> [BalanceCheck] {
+        let descriptor = FetchDescriptor<BalanceCheck>(sortBy: [SortDescriptor(\.date, order: .reverse)])
+        return (try? context.fetch(descriptor)) ?? []
+    }
+
+    static func latestBaseline(_ context: ModelContext, excluding id: UUID? = nil) -> BalanceCheck? {
+        allChecks(context).first { $0.isBaseline && $0.uid != id }
+    }
+
+    /// Everything tracked between the starting point and `until`.
+    static func compare(since baseline: BalanceCheck, until: Date, context: ModelContext) -> BalanceComparison {
+        var result = BalanceComparison(baseline: baseline)
+        let start = baseline.date
+        func inRange(_ date: Date?) -> Bool {
+            guard let date else { return false }
+            return date > start && date <= until
+        }
+
+        for month in Budget.allMonths(context) {
+            for income in month.incomes ?? [] where income.received && inRange(income.receivedAt) {
+                result.incomeReceived += income.amount
+            }
+            // Bills and savings ticked without a payment logged count at their planned amount.
+            for item in month.items ?? [] where item.kind.isOneOff && item.isDone && item.logged == 0 && inRange(item.paidAt) {
+                if item.kind == .savings {
+                    result.movedToSavings += item.planned
+                } else {
+                    result.billsPaid += item.planned
+                }
+            }
+        }
+
+        let expenses = (try? context.fetch(FetchDescriptor<Expense>())) ?? []
+        for expense in expenses where inRange(expense.date) {
+            switch expense.item?.kind {
+            case .some(.bill): result.billsPaid += expense.amount
+            case .some(.savings): result.movedToSavings += expense.amount
+            default: result.spendingLogged += expense.amount
+            }
+        }
+        return result
+    }
+
+    /// The month's "Untracked" item, made the first time it's needed.
+    static func untrackedItem(in month: BudgetMonth, context: ModelContext) -> MonthItem {
+        if let item = month.sortedItems.first(where: { $0.planItemID == nil && $0.name == "Untracked" }) {
+            return item
+        }
+        let item = MonthItem(name: "Untracked", group: .separate, kind: .budget, planned: 0, order: 10_000, planItemID: nil)
+        context.insert(item)
+        item.month = month
+        return item
+    }
+
+    /// Money that went out without being logged, as one payment in "Untracked".
+    /// Dated just before the check so the next check doesn't count it again.
+    static func logUntracked(_ amount: Double, before date: Date, context: ModelContext) {
+        guard amount > 0.004 else { return }
+        let month = Budget.ensureCurrentMonth(context)
+        let expense = Expense(amount: amount, merchant: "Untracked", note: "From a balance check",
+                              date: date.addingTimeInterval(-1), source: "untracked")
+        context.insert(expense)
+        expense.item = untrackedItem(in: month, context: context)
+        try? context.save()
+    }
+
+    /// Spreads the gap across items; whatever is left goes to Untracked.
+    static func logSplit(_ parts: [(MonthItem, Double)], total: Double, before date: Date, context: ModelContext) {
+        var assigned = 0.0
+        for (item, amount) in parts where amount > 0.004 {
+            let expense = Expense(amount: amount, merchant: "Balance check", note: "Split from a balance check",
+                                  date: date.addingTimeInterval(-1), source: "balanceCheck")
+            context.insert(expense)
+            expense.item = item
+            assigned += amount
+        }
+        logUntracked(total - assigned, before: date, context: context)
+        try? context.save()
+    }
+
+    /// Untracked spending recorded in a month.
+    static func untracked(in month: BudgetMonth) -> Double {
+        month.sortedItems.first { $0.planItemID == nil && $0.name == "Untracked" }?.logged ?? 0
+    }
+}
+
+/// "Quick balance check?" every Sunday at 10:00.
+enum BalanceReminder {
+    static let id = "balance-weekly"
+
+    static func set(_ enabled: Bool) {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        guard enabled else { return }
+        var when = DateComponents()
+        when.weekday = 1
+        when.hour = 10
+        when.minute = 0
+        let content = UNMutableNotificationContent()
+        content.title = "Quick balance check?"
+        content.body = "Type what your bank shows and see if anything slipped through."
+        content.sound = .default
+        center.add(UNNotificationRequest(identifier: id, content: content,
+                                         trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: true)))
+    }
+}

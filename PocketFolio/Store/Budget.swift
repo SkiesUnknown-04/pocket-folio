@@ -10,6 +10,7 @@ enum Prefs {
     static let remindRenewalsKey = "remindRenewals"
     static let bankAlertsKey = "bankAlerts"
     static let writtenReviewKey = "writtenReview"
+    static let balanceReminderKey = "balanceReminder"
 
     /// The day each budget month starts on (1–28).
     static var startDay: Int {
@@ -27,7 +28,7 @@ enum PocketStore {
     static let container: ModelContainer = {
         let schema = Schema([
             PlanItem.self, IncomeSource.self, BudgetMonth.self, MonthItem.self,
-            MonthIncome.self, Expense.self, MerchantRule.self, SubscriptionItem.self
+            MonthIncome.self, Expense.self, MerchantRule.self, SubscriptionItem.self, BalanceCheck.self
         ])
         let config = ModelConfiguration(schema: schema, cloudKitDatabase: .none)
         do {
@@ -308,6 +309,7 @@ enum Budget {
             ?? waiting.min { distance($0.expectedDay) < distance($1.expectedDay) }
         if let pick {
             pick.received = true
+            pick.receivedAt = date
             if pick.amount == 0 { pick.amount = amount }
         }
         try? context.save()
