@@ -82,6 +82,21 @@ jobs:
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             archive 2>&1 | tee build.log | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" || true
           grep -q "ARCHIVE SUCCEEDED" build.log
+          # Give the unsigned app its identity (app ID and team) before export, the way the
+          # Sketch Folio build does. Without it the export has no entitlements and App Store
+          # Connect quietly drops the build after upload.
+          APP=$(ls -d build/PocketFolio.xcarchive/Products/Applications/*.app | head -1)
+          cat > ci-entitlements.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>application-identifier</key><string>${APPLE_TEAM_ID}.app.pocketfolio.ios</string>
+            <key>com.apple.developer.team-identifier</key><string>${APPLE_TEAM_ID}</string>
+            <key>get-task-allow</key><false/>
+          </dict></plist>
+          EOF
+          codesign --force --sign - --timestamp=none --entitlements ci-entitlements.plist "$APP"
+          echo "Archive entitlements:"; codesign -d --entitlements - "$APP" 2>&1 | grep -E "key|string" | sed "s/$APPLE_TEAM_ID/TEAM/g" || true
           cat > ExportOptions.plist <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -97,6 +112,12 @@ jobs:
             -exportOptionsPlist ExportOptions.plist "${AUTH[@]}" 2>&1 | tee export.log | grep -E "error:|EXPORT (SUCCEEDED|FAILED)" || true
           grep -q "EXPORT SUCCEEDED" export.log
           ls build/export
+          # Show what the TestFlight copy is signed with (team ID masked).
+          mkdir -p ipa-check && unzip -q -o build/export/*.ipa -d ipa-check
+          echo "Exported entitlements:"; codesign -d --entitlements - ipa-check/Payload/*.app 2>&1 | grep -E "key|string|true|false" | sed "s/$APPLE_TEAM_ID/TEAM/g"
+          codesign -dvv ipa-check/Payload/*.app 2>&1 | grep -E "^Authority|^Identifier" | sed "s/$APPLE_TEAM_ID/TEAM/g"
+          codesign -d --entitlements - ipa-check/Payload/*.app 2>&1 | grep -q "application-identifier" \
+            || { echo "::error::The exported app has no application-identifier entitlement, so App Store Connect would drop it."; exit 1; }
 
       - name: Send to TestFlight
         if: env.HAS_SIGNING == 'true'
