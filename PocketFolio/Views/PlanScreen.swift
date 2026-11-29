@@ -1,0 +1,204 @@
+import SwiftUI
+import SwiftData
+
+/// The Plan tab: the template each new month starts from.
+struct PlanScreen: View {
+    @Environment(\.modelContext) private var context
+    @Query(sort: \PlanItem.order) private var items: [PlanItem]
+    @Query(sort: \IncomeSource.order) private var incomes: [IncomeSource]
+    @Query(sort: \BudgetMonth.startDate, order: .reverse) private var months: [BudgetMonth]
+    @State private var confirmApply = false
+    @State private var appliedNote = false
+
+    private var incomeTotal: Double { incomes.reduce(0) { $0 + $1.amount } }
+    private var plannedTotal: Double { items.reduce(0) { $0 + $1.amount } }
+
+    private func total(_ group: ItemGroup) -> Double {
+        items.filter { $0.group == group }.reduce(0) { $0 + $1.amount }
+    }
+
+    private func groupItems(_ group: ItemGroup) -> [PlanItem] {
+        items.filter { $0.group == group }
+    }
+
+    private var currentMonth: BudgetMonth? {
+        let now = Date()
+        return months.first { $0.startDate <= now && now < $0.endDate }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                PlanSummary(income: incomeTotal, planned: plannedTotal,
+                            parts: ItemGroup.allCases.map { (Color.group($0), total($0)) })
+            }
+
+            Section {
+                ForEach(incomes) { source in
+                    IncomeSourceRow(source: source)
+                }
+                .onDelete { offsets in
+                    for index in offsets { context.delete(incomes[index]) }
+                    try? context.save()
+                }
+                Button {
+                    let next = (incomes.map(\.order).max() ?? -1) + 1
+                    context.insert(IncomeSource(name: "New income", amount: 0, expectedDay: 1, order: next))
+                } label: {
+                    Label("Add income", systemImage: "plus")
+                }
+            } header: {
+                HStack {
+                    Text("Income")
+                    Spacer()
+                    Text(Money.aed(incomeTotal)).monospacedDigit()
+                }
+            }
+
+            ForEach(ItemGroup.allCases) { group in
+                Section {
+                    let list = groupItems(group)
+                    ForEach(list) { item in
+                        PlanItemRow(item: item)
+                    }
+                    .onDelete { offsets in
+                        for index in offsets { context.delete(list[index]) }
+                        try? context.save()
+                    }
+                    Button {
+                        let next = (items.map(\.order).max() ?? -1) + 1
+                        context.insert(PlanItem(name: "New item", group: group, kind: group.kinds[0], amount: 0, order: next))
+                    } label: {
+                        Label("Add item", systemImage: "plus")
+                    }
+                } header: {
+                    HStack(spacing: 6) {
+                        GroupDot(group: group)
+                        Text(group.title)
+                        Spacer()
+                        Text("\(Money.aed(total(group))) · \(Money.percent(total(group), of: incomeTotal))")
+                            .monospacedDigit()
+                    }
+                }
+            }
+
+            Section {
+                Button("Use this plan for the current month") { confirmApply = true }
+                    .disabled(currentMonth == nil)
+            } footer: {
+                Text(appliedNote
+                     ? "Done. This month now uses these amounts. Payments you logged are kept."
+                     : "Changes here are used from the next month. Tap above to also update this month; payments you logged are kept.")
+            }
+        }
+        .navigationTitle("Plan")
+        .scrollDismissesKeyboard(.interactively)
+        .confirmationDialog("Update this month’s planned amounts to match the plan?",
+                            isPresented: $confirmApply, titleVisibility: .visible) {
+            Button("Update this month") {
+                if let month = currentMonth {
+                    Budget.applyPlan(to: month, context: context)
+                    appliedNote = true
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .onDisappear { try? context.save() }
+    }
+}
+
+struct PlanSummary: View {
+    let income: Double
+    let planned: Double
+    let parts: [(Color, Double)]
+
+    var body: some View {
+        let buffer = income - planned
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Planned out").font(.caption).foregroundStyle(.secondary)
+                    Text(Money.aed(planned)).font(.title3.weight(.bold)).monospacedDigit()
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("Surplus buffer").font(.caption).foregroundStyle(.secondary)
+                    Text(Money.aed(buffer)).font(.title3.weight(.bold)).monospacedDigit()
+                        .foregroundStyle(buffer < 0 ? Color.pfBad : Color.primary)
+                }
+            }
+            AllocationBar(parts: parts + [(Color.pfGood.opacity(0.45), max(buffer, 0))],
+                          total: max(income, planned))
+            Text("\(Money.percent(max(buffer, 0), of: income)) of income left as buffer")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+struct AllocationBar: View {
+    let parts: [(Color, Double)]
+    let total: Double
+
+    var body: some View {
+        GeometryReader { geo in
+            HStack(spacing: 2) {
+                ForEach(parts.indices, id: \.self) { index in
+                    let width = total > 0 ? geo.size.width * parts[index].1 / total : 0
+                    if width > 2 {
+                        Rectangle()
+                            .fill(parts[index].0)
+                            .frame(width: width - 2)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .clipShape(Capsule())
+        }
+        .frame(height: 10)
+        .background(Capsule().fill(Color(.systemGray5)))
+        .accessibilityHidden(true)
+    }
+}
+
+struct PlanItemRow: View {
+    @Bindable var item: PlanItem
+
+    var body: some View {
+        HStack(spacing: 10) {
+            TextField("Name", text: $item.name)
+            if item.group.kinds.count > 1 {
+                Menu {
+                    ForEach(item.group.kinds) { kind in
+                        Button(kind.label) { item.kind = kind }
+                    }
+                } label: {
+                    KindChip(kind: item.kind)
+                }
+                .accessibilityLabel("Type: \(item.kind.label)")
+            }
+            AmountField(value: $item.amount, width: 96)
+        }
+    }
+}
+
+struct IncomeSourceRow: View {
+    @Bindable var source: IncomeSource
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                TextField("Name", text: $source.name)
+                AmountField(value: $source.amount, width: 96)
+            }
+            Picker("Usually arrives on the", selection: $source.expectedDay) {
+                ForEach(1...31, id: \.self) { day in
+                    Text(Ordinal.string(day)).tag(day)
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        }
+    }
+}

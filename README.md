@@ -1,0 +1,51 @@
+# Pocket Folio
+
+Your monthly budget on iPhone: plan the month, track what actually goes out, and get suggestions at the end of each month. A Mac version comes later.
+
+## What the app does
+
+- **Month**: what's left to spend, income, planned and spent, and your surplus buffer. Tick income as it arrives and bills as you pay them, see each spending item against its plan, and mark savings transfers as moved. The **+** button adds a payment.
+- **Months start when you choose**: set the start day in Settings (1st–28th). A month is named after the calendar month most of its days fall in, so 25 Nov – 24 Dec is "December".
+- **Two or more incomes**, each with the day it usually arrives.
+- **Payments to sort**: Apple Pay payments logged by the Shortcuts automation wait on the Month tab until you put them in an item. Switch on "Always put … in …" once and the next payment from that store sorts itself (merchant rules).
+- **Plan**: the template each new month is copied from. Fixed expenses (Simple or Tracked), transfers to pockets (Spending or Savings) and separate budgets. Changes apply from the next month, or tap **Use this plan for the current month**. You can also change an item's plan for one month from the item itself.
+- **Review**: planned against spent for each part of the budget, then suggestions worked out from your numbers (items that went over, items that keep running over their plan with a button to raise it, leftovers to move to savings, a thin buffer, bills not marked paid, payments still to sort). Close the month when you're done.
+- **History**: every month, with a chart of what went out.
+- **Privacy**: no bank login, no account, no server. Optional Face ID lock, the screen is hidden in the app switcher, and **Export a backup** saves everything as a JSON file.
+
+## Logging Apple Pay payments
+
+Settings → Log Apple Pay payments walks through it: in the Shortcuts app, make an automation on **Wallet / Transaction**, set to **Run Immediately**, with the **Log Payment** action from Pocket Folio, and pass it the Amount, Merchant and Card from the Shortcut Input. It only fires for payments made by tapping your phone or watch in a shop.
+
+## Building
+
+GitHub builds the app: **Actions → iPhone app** runs on every push to `main`.
+
+To send builds to **TestFlight**, add these repository secrets (Settings → Secrets and variables → Actions). They're the same values as the Sketch Folio and Docs Folio repositories:
+
+| Secret | What it is |
+| --- | --- |
+| `APPLE_TEAM_ID` | Your Apple Developer team ID |
+| `ASC_KEY_ID` | App Store Connect API key ID |
+| `ASC_ISSUER_ID` | App Store Connect issuer ID |
+| `ASC_KEY_P8` | The API key file's contents (`-----BEGIN PRIVATE KEY-----…`) |
+
+You also need an app record in App Store Connect with the bundle ID **app.pocketfolio.ios**.
+
+Without the secrets, the build still compiles everything, so mistakes show up straight away.
+
+## Project layout
+
+```
+project.yml                         Xcode project description (XcodeGen makes PocketFolio.xcodeproj)
+PocketFolio/PocketFolioApp.swift    app entry, tabs, Face ID lock
+PocketFolio/Store/Models.swift      plan, months, items, incomes, payments, merchant rules (SwiftData)
+PocketFolio/Store/Budget.swift      month periods, new months from the plan, sorting payments, totals
+PocketFolio/Store/Suggestions.swift the month-end suggestions
+PocketFolio/Views/                  the screens
+PocketFolio/Intents/                the Log Payment action for Shortcuts
+Packaging/                          app icon
+.github/workflows/ios-app.yml       iPhone build and TestFlight upload
+```
+
+The data model is ready for iCloud sync (every field has a default and relationships are optional), which comes with the Mac app.

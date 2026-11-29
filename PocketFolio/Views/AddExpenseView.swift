@@ -1,0 +1,251 @@
+import SwiftUI
+import SwiftData
+
+/// Add a payment by hand, or sort / edit one that's already logged.
+struct AddExpenseView: View {
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+
+    let month: BudgetMonth
+    var existing: Expense? = nil
+    var presetItem: MonthItem? = nil
+
+    @State private var amountText = ""
+    @State private var merchant = ""
+    @State private var date = Date()
+    @State private var note = ""
+    @State private var selectedID: UUID?
+    @State private var remember = true
+    @State private var loaded = false
+    @FocusState private var amountFocused: Bool
+
+    private var amount: Double { Money.parse(amountText) }
+    private var trimmedMerchant: String { merchant.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var spendingItems: [MonthItem] { month.sortedItems.filter { $0.kind.isFlexible } }
+    private var otherItems: [MonthItem] { month.sortedItems.filter { !$0.kind.isFlexible } }
+    private var selectedItem: MonthItem? { month.sortedItems.first { $0.uid == selectedID } }
+
+    private var title: String {
+        guard let existing else { return "Add spending" }
+        return existing.item == nil ? "Sort payment" : "Edit payment"
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("AED")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        TextField("0", text: $amountText)
+                            .font(.system(size: 44, weight: .bold, design: .rounded))
+                            .keyboardType(.decimalPad)
+                            .focused($amountFocused)
+                            .accessibilityLabel("Amount in AED")
+                    }
+                    if let existing, existing.sourceRaw == "applePay" {
+                        Label(existing.card.isEmpty ? "From Apple Pay" : "From Apple Pay · \(existing.card)",
+                              systemImage: "creditcard")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Section {
+                    TextField("Where", text: $merchant)
+                        .textInputAutocapitalization(.words)
+                    DatePicker("Date", selection: $date, displayedComponents: [.date, .hourAndMinute])
+                    TextField("Note (optional)", text: $note)
+                }
+
+                Section("Put it in") {
+                    chips(spendingItems)
+                }
+
+                if !otherItems.isEmpty {
+                    Section("Bills and savings") {
+                        chips(otherItems)
+                    }
+                }
+
+                if let item = selectedItem, !trimmedMerchant.isEmpty {
+                    Section {
+                        Toggle(isOn: $remember) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Always put \(trimmedMerchant) in \(item.name)")
+                                Text("The next \(trimmedMerchant) payment sorts itself.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                if existing != nil {
+                    Section {
+                        Button("Delete payment", role: .destructive, action: delete)
+                    }
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: save)
+                        .disabled(amount <= 0)
+                }
+            }
+            .onAppear(perform: load)
+        }
+    }
+
+    private func chips(_ items: [MonthItem]) -> some View {
+        FlowLayout(spacing: 8) {
+            ForEach(items) { item in
+                Chip(title: item.name, selected: item.uid == selectedID) {
+                    selectedID = item.uid
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func load() {
+        guard !loaded else { return }
+        loaded = true
+        if let e = existing {
+            amountText = e.amount > 0 ? Money.plain(e.amount) : ""
+            merchant = e.merchant
+            date = e.date
+            note = e.note
+            selectedID = e.item?.uid ?? Budget.ruleItem(for: e.merchant, in: month, context: context)?.uid
+        } else {
+            if let preset = presetItem { selectedID = preset.uid }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { amountFocused = true }
+        }
+    }
+
+    private func save() {
+        let value = amount
+        guard value > 0 else { return }
+        let expense: Expense
+        if let existing {
+            expense = existing
+        } else {
+            expense = Expense(amount: value, merchant: trimmedMerchant, date: date)
+            context.insert(expense)
+        }
+        expense.amount = value
+        expense.merchant = trimmedMerchant
+        expense.note = note
+        expense.date = date
+        expense.item = selectedItem
+        if remember, let item = selectedItem, !trimmedMerchant.isEmpty {
+            Budget.remember(merchant: trimmedMerchant, item: item, context: context)
+        }
+        try? context.save()
+        dismiss()
+    }
+
+    private func delete() {
+        if let existing {
+            context.delete(existing)
+            try? context.save()
+        }
+        dismiss()
+    }
+}
+
+/// One item: its plan for this month and the payments logged against it.
+struct ItemDetailView: View {
+    @Environment(\.modelContext) private var context
+    @Bindable var item: MonthItem
+    @State private var draft: ExpenseDraft?
+
+    var body: some View {
+        List {
+            Section {
+                HStack {
+                    Text("Planned this month")
+                    Spacer()
+                    AmountField(value: $item.planned)
+                }
+                LabeledContent("Spent", value: Money.aed(item.spent))
+                LabeledContent("Left", value: Money.aed(item.left))
+                if item.kind.isOneOff {
+                    Toggle(item.kind == .savings ? "Moved" : "Paid", isOn: $item.isDone)
+                }
+            } footer: {
+                Text("Changing the plan here only affects this month. Change it in the Plan tab for the months after.")
+            }
+
+            Section("Payments") {
+                let payments = item.sortedExpenses
+                if payments.isEmpty {
+                    Text("Nothing logged yet.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(payments) { expense in
+                        Button {
+                            draft = ExpenseDraft(existing: expense)
+                        } label: {
+                            PaymentRow(expense: expense)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .onDelete { offsets in
+                        for index in offsets { context.delete(payments[index]) }
+                        try? context.save()
+                    }
+                }
+            }
+        }
+        .navigationTitle(item.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    draft = ExpenseDraft(presetItem: item)
+                } label: {
+                    Label("Add payment", systemImage: "plus")
+                }
+            }
+        }
+        .sheet(item: $draft) { d in
+            if let month = item.month {
+                AddExpenseView(month: month, existing: d.existing, presetItem: d.presetItem)
+            }
+        }
+    }
+}
+
+struct PaymentRow: View {
+    let expense: Expense
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(expense.merchant.isEmpty ? "Payment" : expense.merchant)
+                    .font(.body.weight(.medium))
+                Text(expense.date.formatted(date: .abbreviated, time: .shortened)
+                     + (expense.note.isEmpty ? "" : " · \(expense.note)"))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            if expense.sourceRaw == "applePay" {
+                Image(systemName: "creditcard")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Apple Pay")
+            }
+            Text(Money.aed(expense.amount)).monospacedDigit()
+        }
+        .contentShape(Rectangle())
+    }
+}
