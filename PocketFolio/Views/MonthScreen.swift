@@ -203,47 +203,101 @@ struct PillButton: View {
 }
 
 struct HeroCard: View {
+    @Environment(\.modelContext) private var context
+    @Query(sort: \BalanceCheck.date, order: .reverse) private var checks: [BalanceCheck]
     let month: BudgetMonth
+    @State private var showingSafe = false
+
+    private var isCurrent: Bool {
+        let now = Date()
+        return month.startDate <= now && now < month.endDate
+    }
 
     var body: some View {
         let t = MonthTotals(month)
+        let safe = (isCurrent ? checks.first : nil).map { SafeToSpend.compute(month: month, latest: $0, context: context) }
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Left to spend")
-                    .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.75))
-                Text(Money.aed(t.leftToSpend))
-                    .font(.system(size: 40, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .minimumScaleFactor(0.6)
-                    .lineLimit(1)
+            if let safe {
+                Button {
+                    showingSafe = true
+                } label: {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(safe.amount >= 0 ? "Safe to spend" : "Short this month")
+                                .font(.footnote)
+                                .foregroundStyle(.white.opacity(0.75))
+                            Text(Money.aed(abs(safe.amount)))
+                                .font(.system(size: 40, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .minimumScaleFactor(0.6)
+                                .lineLimit(1)
+                                .foregroundStyle(safe.amount < 0 ? Color(UIColor(hex: 0xF5A397)) : Color.white)
+                            Text("Bank ≈ \(Money.aed(safe.bankNow)) · checked \(BalanceText.ago(safe.check.date))")
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.7))
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: "info.circle")
+                            .font(.title3)
+                            .foregroundStyle(Color.pfHeroMint)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Shows how Safe to spend is worked out")
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Left to spend")
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.75))
+                    Text(Money.aed(t.leftToSpend))
+                        .font(.system(size: 40, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .minimumScaleFactor(0.6)
+                        .lineLimit(1)
+                }
             }
             ProgressBar(value: t.flexibleSpent, total: t.flexiblePlanned, tint: Color.pfHeroMint,
                         track: .white.opacity(0.15), height: 8)
             HStack(alignment: .top) {
-                stat("Income", t.income)
+                if safe != nil {
+                    stat("Left in budgets", t.leftToSpend)
+                } else {
+                    stat("Income", t.income)
+                }
                 stat("Planned", t.planned)
                 stat("Spent", t.spent)
             }
             Divider().overlay(Color.white.opacity(0.2))
-            HStack {
-                Text("Surplus buffer")
-                    .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.75))
-                Spacer()
-                Text("\(Money.aed(t.buffer)) · \(Money.percent(t.buffer, of: t.income))")
-                    .font(.footnote.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(t.buffer < 0 ? Color(UIColor(hex: 0xF5A397)) : Color.pfHeroMint)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.white.opacity(0.1)))
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Surplus buffer")
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.75))
+                    Spacer()
+                    Text("\(Money.aed(t.buffer)) · \(Money.percent(t.buffer, of: t.income))")
+                        .font(.footnote.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(t.buffer < 0 ? Color(UIColor(hex: 0xF5A397)) : Color.pfHeroMint)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color.white.opacity(0.1)))
+                }
+                if abs(t.carryIn) > 0.004 {
+                    Text(t.carryIn < 0
+                         ? "Includes \(Money.aed(-t.carryIn)) short \(month.carryNote.lowercased())"
+                         : "Includes \(Money.aed(t.carryIn)) extra \(month.carryNote.lowercased())")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.7))
+                }
             }
         }
         .padding(20)
         .foregroundStyle(.white)
         .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.pfHero))
-        .accessibilityElement(children: .combine)
+        .sheet(isPresented: $showingSafe) {
+            SafeToSpendSheet(month: month)
+        }
     }
 
     private func stat(_ label: String, _ value: Double) -> some View {

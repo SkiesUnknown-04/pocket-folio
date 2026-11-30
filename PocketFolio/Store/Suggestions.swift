@@ -82,6 +82,11 @@ enum SuggestionEngine {
             }
         }
 
+        if month.carryIn < -0.5 {
+            out.append(Suggestion(tone: .watch, title: "Started short",
+                                  message: "This month started \(Money.aed(-month.carryIn)) short \(month.carryNote), so the buffer is that much smaller."))
+        }
+
         let untrackedNow = BalanceEngine.untracked(in: month)
         if untrackedNow > 0.5 {
             out.append(Suggestion(tone: .watch, title: "Untracked spending",

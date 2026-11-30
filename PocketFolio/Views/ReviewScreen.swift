@@ -15,6 +15,7 @@ struct ReviewScreen: View {
     @AppStorage(Prefs.bufferWarnKey) private var bufferWarn: Double = 5
     @AppStorage(Prefs.writtenReviewKey) private var writtenReview = true
     @State private var askingClaude = false
+    @State private var closing = false
 
     private var hasEnded: Bool { month.endDate <= Date() }
 
@@ -70,6 +71,9 @@ struct ReviewScreen: View {
         .sheet(isPresented: $askingClaude) {
             AskClaudeSheet(month: month)
         }
+        .sheet(isPresented: $closing) {
+            CloseMonthSheet(month: month) { dismiss() }
+        }
     }
 
     @ViewBuilder
@@ -86,9 +90,7 @@ struct ReviewScreen: View {
             .frame(maxWidth: .infinity)
         } else if hasEnded {
             Button {
-                month.isClosed = true
-                try? context.save()
-                dismiss()
+                closing = true
             } label: {
                 Text("Close \(Budget.title(for: month))")
                     .font(.headline)
@@ -333,6 +335,140 @@ struct AskClaudeSheet: View {
                     Button("Done") { dismiss() }
                 }
             }
+        }
+    }
+}
+
+/// Closing a month: what it really left (or how much it fell short) moves into the next one.
+struct CloseMonthSheet: View {
+    enum Choice: Hashable {
+        case buffer
+        case savings
+        case budget(UUID)
+        case nothing
+    }
+
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    let month: BudgetMonth
+    let onClosed: () -> Void
+    @State private var choice: Choice = .buffer
+
+    private var next: BudgetMonth? {
+        Budget.month(containing: month.endDate, in: context)
+    }
+
+    var body: some View {
+        let t = MonthTotals(month)
+        let leftover = t.realLeftover
+        let nextMonth = next
+        let nextName = nextMonth.map { Budget.title(for: $0) } ?? "next month"
+        NavigationStack {
+            List {
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(abs(leftover) < 0.5 ? "\(Budget.title(for: month)) came out even"
+                             : leftover > 0 ? "\(Budget.title(for: month)) left you \(Money.aed(leftover))"
+                             : "\(Budget.title(for: month)) came up \(Money.aed(-leftover)) short")
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(leftover < -0.5 ? Color.pfWarn : Color.primary)
+                        Text("What actually came in, minus everything that went out, including untracked spending.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                Section("How it adds up") {
+                    line("Income received", t.incomeReceived)
+                    if abs(t.carryIn) > 0.004 { line("Carried in", t.carryIn) }
+                    line("− Everything out", t.spent)
+                    if t.movedToSavings > 0.004 { line("− Leftovers moved to savings", t.movedToSavings) }
+                    line(leftover >= 0 ? "= Left" : "= Short", abs(leftover), bold: true)
+                }
+
+                if abs(leftover) >= 0.5 {
+                    Section {
+                        Picker("Carry it over", selection: $choice) {
+                            if leftover > 0 {
+                                Text("Add it to \(nextName)’s buffer").tag(Choice.buffer)
+                                Text("Mark it as moved to savings").tag(Choice.savings)
+                            } else {
+                                Text("Take it from \(nextName)’s buffer").tag(Choice.buffer)
+                                ForEach(budgets(in: nextMonth)) { item in
+                                    Text("Take it from \(item.name)").tag(Choice.budget(item.uid))
+                                }
+                            }
+                            Text("Don’t carry it over").tag(Choice.nothing)
+                        }
+                        .pickerStyle(.inline)
+                        .labelsHidden()
+                    } header: {
+                        Text(leftover > 0 ? "What to do with it" : "Where it comes from")
+                    } footer: {
+                        Text(leftover > 0
+                             ? "Added to the buffer, it shows on \(nextName)’s Month and Plan screens."
+                             : "Taken from a budget, that budget starts \(nextName) with less. From the buffer, the buffer starts lower.")
+                    }
+                }
+            }
+            .navigationTitle("Close \(Budget.title(for: month))")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button {
+                    close(leftover: leftover, next: nextMonth)
+                } label: {
+                    Text("Close \(Budget.title(for: month))")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                }
+                .buttonStyle(.borderedProminent)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+            }
+        }
+    }
+
+    private func budgets(in month: BudgetMonth?) -> [MonthItem] {
+        (month?.sortedItems ?? []).filter { $0.kind.isFlexible && $0.planItemID != nil }
+    }
+
+    private func close(leftover: Double, next found: BudgetMonth?) {
+        let from = "from \(Budget.title(for: month))"
+        let next = found ?? (month.endDate <= Date() ? Budget.ensureCurrentMonth(context) : nil)
+        if abs(leftover) >= 0.5, let next {
+            switch choice {
+            case .buffer:
+                next.carryIn += leftover
+                next.carryNote = from
+            case .savings:
+                month.movedToSavings += max(leftover, 0)
+            case let .budget(id):
+                if let item = next.sortedItems.first(where: { $0.uid == id }) {
+                    item.planned = max(item.planned + leftover, 0)
+                }
+            case .nothing:
+                break
+            }
+        }
+        month.isClosed = true
+        try? context.save()
+        dismiss()
+        onClosed()
+    }
+
+    private func line(_ label: String, _ value: Double, bold: Bool = false) -> some View {
+        HStack {
+            Text(label).font(bold ? .body.weight(.semibold) : .subheadline)
+            Spacer()
+            Text(Money.aed(value))
+                .font(bold ? .body.weight(.semibold) : .subheadline)
+                .monospacedDigit()
         }
     }
 }

@@ -113,6 +113,9 @@ final class BudgetMonth {
     var endDate: Date = Date()
     var isClosed: Bool = false
     var movedToSavings: Double = 0
+    /// Money carried in from the month before: positive is extra, negative is a shortfall.
+    var carryIn: Double = 0
+    var carryNote: String = ""
 
     @Relationship(deleteRule: .cascade, inverse: \MonthItem.month)
     var items: [MonthItem]? = []

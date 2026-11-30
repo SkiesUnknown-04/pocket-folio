@@ -125,3 +125,39 @@ enum BalanceReminder {
                                          trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: true)))
     }
 }
+
+/// Money that's genuinely free: what's in the bank now, plus income still to come this month,
+/// minus everything this month still needs (unpaid bills, savings not moved, what's left in budgets).
+struct SafeToSpend {
+    let check: BalanceCheck
+    let sinceCheck: BalanceComparison
+    var incomeExpected: Double = 0
+    var billsDue: Double = 0
+    var savingsDue: Double = 0
+    var budgetsLeft: Double = 0
+
+    /// The latest check, moved on by everything tracked since.
+    var bankNow: Double { sinceCheck.expected }
+    var paidSinceCheck: Double { sinceCheck.billsPaid + sinceCheck.spendingLogged + sinceCheck.movedToSavings }
+    var stillDue: Double { billsDue + savingsDue + budgetsLeft }
+    var amount: Double { bankNow + incomeExpected - stillDue }
+
+    static func compute(month: BudgetMonth, latest: BalanceCheck, context: ModelContext, now: Date = Date()) -> SafeToSpend {
+        var result = SafeToSpend(check: latest,
+                                 sinceCheck: BalanceEngine.compare(since: latest, until: now, context: context))
+        for item in month.items ?? [] {
+            switch item.kind {
+            case .bill:
+                if !item.isDone { result.billsDue += max(item.planned - item.logged, 0) }
+            case .savings:
+                if !item.isDone { result.savingsDue += max(item.planned - item.logged, 0) }
+            default:
+                result.budgetsLeft += max(item.planned - item.spent, 0)
+            }
+        }
+        for income in month.incomes ?? [] where !income.received {
+            result.incomeExpected += income.amount
+        }
+        return result
+    }
+}

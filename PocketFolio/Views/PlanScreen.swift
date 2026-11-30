@@ -28,6 +28,20 @@ struct PlanScreen: View {
 
     var body: some View {
         List {
+            if let month = currentMonth, abs(month.carryIn) > 0.004 {
+                Section {
+                    Label {
+                        Text(month.carryIn < 0
+                             ? "\(Budget.title(for: month)) started \(Money.aed(-month.carryIn)) short \(month.carryNote). It comes out of this month’s buffer."
+                             : "\(Budget.title(for: month)) started with \(Money.aed(month.carryIn)) extra \(month.carryNote). It’s added to this month’s buffer.")
+                    } icon: {
+                        Image(systemName: month.carryIn < 0 ? "arrow.down.right.circle.fill" : "arrow.up.right.circle.fill")
+                            .foregroundStyle(month.carryIn < 0 ? Color.pfWarn : Color.pfGood)
+                    }
+                    .font(.subheadline)
+                }
+            }
+
             Section {
                 PlanSummary(income: incomeTotal, planned: plannedTotal,
                             parts: ItemGroup.allCases.map { (Color.group($0), total($0)) })

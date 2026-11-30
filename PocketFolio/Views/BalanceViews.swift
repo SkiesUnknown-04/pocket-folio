@@ -1,20 +1,26 @@
 import SwiftUI
 import SwiftData
 
+enum BalanceText {
+    static func ago(_ date: Date) -> String {
+        let cal = Calendar.current
+        let days = cal.dateComponents([.day], from: cal.startOfDay(for: date), to: cal.startOfDay(for: Date())).day ?? 0
+        switch days {
+        case ..<1: return "today"
+        case 1: return "yesterday"
+        default: return "\(days) days ago"
+        }
+    }
+}
+
 /// The card on the Month screen.
 struct BalanceCard: View {
     @Query(sort: \BalanceCheck.date, order: .reverse) private var checks: [BalanceCheck]
     let check: () -> Void
 
     private var subtitle: String {
-        guard let last = checks.first else { return "Type what your bank shows to set a starting point" }
-        let days = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: last.date),
-                                                   to: Calendar.current.startOfDay(for: Date())).day ?? 0
-        switch days {
-        case ..<1: return "Last checked today"
-        case 1: return "Last checked yesterday"
-        default: return "Last checked \(days) days ago"
-        }
+        guard let last = checks.first else { return "Type what your bank shows to unlock Safe to spend" }
+        return "Last checked \(BalanceText.ago(last.date))"
     }
 
     var body: some View {
@@ -145,7 +151,7 @@ struct BalanceResultView: View {
                     actions(gap: gap)
                 } else if gap < -BalanceEngine.tolerance {
                     Section {
-                        Text("Usually a refund, or a bill marked paid that hasn’t actually gone out yet. Check your paid bills, or just count from today.")
+                        Text("Usually a refund, or a bill marked paid that hasn’t actually gone out yet. Safe to spend already includes it, since it starts from what your bank shows.")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -237,24 +243,28 @@ struct BalanceResultView: View {
     }
 
     private func actions(gap: Double) -> some View {
-        Section("What do you want to do?") {
+        Section {
             NavigationLink {
                 StatementImportView()
             } label: {
                 actionLabel("Find it in my statement", "Lists the payments that aren’t in the app yet", "doc.text.magnifyingglass")
             }
+            NavigationLink {
+                TakeFromView(total: gap, date: check.date) { logged = true }
+            } label: {
+                actionLabel("Take it from my budgets", "Say where it went: their “left” drops right away", "arrow.triangle.branch")
+            }
             Button {
                 BalanceEngine.logUntracked(gap, before: check.date, context: context)
                 logged = true
             } label: {
-                actionLabel("Log it as Untracked", "One payment of \(Money.aed(gap)), taken from your buffer", "questionmark.circle")
+                actionLabel("Take it all from the buffer", "Logged as Untracked; Safe to spend stays lower", "tray.and.arrow.down")
             }
             .buttonStyle(.plain)
-            NavigationLink {
-                SplitGapView(total: gap, date: check.date) { logged = true }
-            } label: {
-                actionLabel("Split it across items", "If you know roughly where it went", "arrow.triangle.branch")
-            }
+        } header: {
+            Text("What do you want to do?")
+        } footer: {
+            Text("Safe to spend already starts from what your bank shows, so it’s right either way. Taking it from a budget keeps your free money the same and lowers what’s left in that budget instead.")
         }
     }
 
@@ -275,8 +285,8 @@ struct BalanceResultView: View {
     }
 }
 
-/// Step 3: spread the gap across items.
-struct SplitGapView: View {
+/// Step 3: say where the missing money went. Budgets' "left" drops; the rest comes from the buffer.
+struct TakeFromView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     let total: Double
@@ -292,41 +302,55 @@ struct SplitGapView: View {
         return (month?.sortedItems ?? []).filter { $0.kind.isFlexible && !($0.planItemID == nil && $0.name == "Untracked") }
     }
 
-    private var assigned: Double { parts.values.reduce(0, +) }
-    private var left: Double { total - assigned }
+    private var fromBudgets: Double { parts.values.reduce(0, +) }
+    private var fromBuffer: Double { total - fromBudgets }
 
     var body: some View {
         List {
             Section {
                 HStack {
-                    Text("Left to assign")
+                    Text("From budgets")
                     Spacer()
-                    Text(Money.aed(max(left, 0)))
-                        .font(.headline)
-                        .monospacedDigit()
-                        .foregroundStyle(left < -0.004 ? Color.pfBad : Color.primary)
+                    Text(Money.aed(fromBudgets)).monospacedDigit()
                 }
-                ProgressBar(value: assigned, total: total, tint: Color.pfAccent, height: 8)
+                HStack {
+                    Text("From the buffer")
+                    Spacer()
+                    Text(Money.aed(max(fromBuffer, 0)))
+                        .monospacedDigit()
+                        .foregroundStyle(fromBuffer < -0.004 ? Color.pfBad : Color.primary)
+                }
+                ProgressBar(value: fromBudgets, total: total, tint: Color.pfAccent, height: 8)
             } footer: {
-                Text(left < -0.004
-                     ? "That’s \(Money.aed(-left)) more than the gap."
-                     : "Put a rough amount next to where it went. Whatever’s left goes to Untracked.")
+                Text(fromBuffer < -0.004
+                     ? "That’s \(Money.aed(-fromBuffer)) more than what’s missing."
+                     : "Put a rough amount next to where it went. Whatever you don’t place comes from the buffer.")
             }
 
-            Section {
+            Section("Take it from") {
                 ForEach(items) { item in
-                    HStack {
+                    HStack(spacing: 10) {
                         GroupDot(group: item.group)
-                        Text(item.name)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(item.name)
+                            Text("\(Money.aed(max(item.left - (parts[item.uid] ?? 0), 0))) left")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                         Spacer()
                         AmountField(value: Binding(
                             get: { parts[item.uid] ?? 0 },
-                            set: { parts[item.uid] = $0 }), width: 100)
+                            set: { parts[item.uid] = $0 }), width: 96)
+                    }
+                    .contextMenu {
+                        Button("Take all of it from \(item.name)") {
+                            parts = [item.uid: total]
+                        }
                     }
                 }
             }
         }
-        .navigationTitle("Split \(Money.aed(total))")
+        .navigationTitle("Take \(Money.aed(total)) from…")
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) {
             Button {
@@ -338,14 +362,92 @@ struct SplitGapView: View {
                 onSaved()
                 dismiss()
             } label: {
-                Text("Add to this month")
+                Text("Done")
                     .font(.headline)
                     .frame(maxWidth: .infinity, minHeight: 50)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(left < -0.004)
+            .disabled(fromBuffer < -0.004)
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
+        }
+    }
+}
+
+/// How Safe to spend is worked out.
+struct SafeToSpendSheet: View {
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \BalanceCheck.date, order: .reverse) private var checks: [BalanceCheck]
+    let month: BudgetMonth
+    @State private var checking = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let latest = checks.first {
+                    let safe = SafeToSpend.compute(month: month, latest: latest, context: context)
+                    Section {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(safe.amount >= 0 ? "Safe to spend" : "Short this month")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Text(Money.aed(abs(safe.amount)))
+                                .font(.largeTitle.weight(.bold))
+                                .monospacedDigit()
+                                .foregroundStyle(safe.amount < 0 ? Color.pfBad : Color.primary)
+                            Text(safe.amount >= 0
+                                 ? "Free money after everything this month still needs."
+                                 : "This month still needs more than you have. Lower a budget or take it from savings.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    Section("In the bank now") {
+                        line("Your check (\(latest.date.formatted(.dateTime.day().month(.abbreviated))))", latest.net)
+                        line("+ Income since", safe.sinceCheck.incomeReceived)
+                        line("− Paid since", safe.paidSinceCheck)
+                        line("≈ In the bank now", safe.bankNow, bold: true)
+                    }
+                    Section("Still this month") {
+                        line("+ Income still to come", safe.incomeExpected)
+                        line("− Bills still to pay", safe.billsDue)
+                        line("− Savings not moved yet", safe.savingsDue)
+                        line("− Left in your budgets", safe.budgetsLeft)
+                        line(safe.amount >= 0 ? "= Safe to spend" : "= Short", abs(safe.amount), bold: true)
+                    }
+                    Section {
+                        Button {
+                            checking = true
+                        } label: {
+                            Label("Check my balance now", systemImage: "building.columns")
+                        }
+                    } footer: {
+                        Text("Between checks, Pocket Folio moves your last balance on by the income and payments it has tracked. Money that goes out without being tracked shows up at your next check.")
+                    }
+                }
+            }
+            .navigationTitle("Safe to spend")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .sheet(isPresented: $checking) {
+                BalanceCheckSheet()
+            }
+        }
+    }
+
+    private func line(_ label: String, _ value: Double, bold: Bool = false) -> some View {
+        HStack {
+            Text(label).font(bold ? .body.weight(.semibold) : .subheadline)
+            Spacer()
+            Text(Money.aed(value))
+                .font(bold ? .body.weight(.semibold) : .subheadline)
+                .monospacedDigit()
         }
     }
 }

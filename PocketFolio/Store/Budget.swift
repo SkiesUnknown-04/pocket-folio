@@ -330,8 +330,12 @@ struct MonthTotals {
     var savingsMoved: Double = 0
     var plannedByGroup: [ItemGroup: Double] = [:]
     var spentByGroup: [ItemGroup: Double] = [:]
+    var carryIn: Double = 0
+    var movedToSavings: Double = 0
 
     init(_ month: BudgetMonth) {
+        carryIn = month.carryIn
+        movedToSavings = month.movedToSavings
         for income in month.incomes ?? [] {
             self.income += income.amount
             if income.received { incomeReceived += income.amount }
@@ -353,8 +357,11 @@ struct MonthTotals {
         }
     }
 
-    var buffer: Double { income - planned }
+    /// Income (plus anything carried in) minus everything planned.
+    var buffer: Double { income + carryIn - planned }
     var leftToSpend: Double { flexiblePlanned - flexibleSpent }
+    /// What the month actually left: income received plus carry-in, minus everything that went out.
+    var realLeftover: Double { incomeReceived + carryIn - spent - movedToSavings }
 }
 
 /// Marking bills paid (and undoing it).
