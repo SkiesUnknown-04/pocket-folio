@@ -12,6 +12,9 @@ enum Prefs {
     static let writtenReviewKey = "writtenReview"
     static let balanceReminderKey = "balanceReminder"
     static let leaveOutNamesKey = "claudeLeaveOutNames"
+    static let todayPocketKey = "todayPocket"
+    static let sortAllKey = "sortAllMyself"
+    static let lastMoneyCheckKey = "lastMoneyCheck"
 
     /// The day each budget month starts on (1–28).
     static var startDay: Int {
@@ -29,7 +32,8 @@ enum PocketStore {
     static let container: ModelContainer = {
         let schema = Schema([
             PlanItem.self, IncomeSource.self, BudgetMonth.self, MonthItem.self,
-            MonthIncome.self, Expense.self, MerchantRule.self, SubscriptionItem.self, BalanceCheck.self
+            MonthIncome.self, Expense.self, MerchantRule.self, SubscriptionItem.self, BalanceCheck.self,
+            BufferEntry.self, Slip.self, RecoveryPlan.self, WishItem.self
         ])
         let config = ModelConfiguration(schema: schema, cloudKitDatabase: .none)
         do {
@@ -111,17 +115,19 @@ enum Budget {
                 ("Abdo’s People", .fixed, .bill),
                 ("Sro’s People", .fixed, .bill),
                 ("Car Rent", .fixed, .bill),
-                ("Car Costs (Fuel/Salik/Park/Fines)", .fixed, .tracked),
+                ("Car Costs (Fuel/Salik/Park/Fines)", .separate, .limit),
                 ("Utility Bill", .fixed, .bill),
-                ("Daily (to manager)", .pockets, .spending),
-                ("Cyber (subscriptions)", .pockets, .spending),
+                ("Daily (to manager)", .fixed, .transfer),
+                ("Cyber (subscriptions)", .pockets, .pocket),
                 ("Future (Plus Saver) + Kids EarlySaver", .pockets, .savings),
-                ("Outing / Lifestyle", .separate, .budget),
-                ("Health", .separate, .budget),
-                ("Judo class + fuel", .separate, .budget)
+                ("Outing / Lifestyle", .pockets, .pocket),
+                ("Health", .separate, .limit),
+                ("Judo class + fuel", .separate, .limit)
             ]
             for (index, entry) in items.enumerated() {
-                context.insert(PlanItem(name: entry.0, group: entry.1, kind: entry.2, amount: 0, order: index))
+                let item = PlanItem(name: entry.0, group: entry.1, kind: entry.2, amount: 0, order: index)
+                if entry.0.hasPrefix("Outing") { item.leftoverRaw = "buffer" }
+                context.insert(item)
             }
         }
         let incomeCount = (try? context.fetchCount(FetchDescriptor<IncomeSource>())) ?? 0
@@ -131,6 +137,40 @@ enum Budget {
         }
         try? context.save()
         defaults.set(true, forKey: Prefs.seededKey)
+    }
+
+    /// Older versions had Spending, Tracked and Budget items. Turns them into pockets, transfers and limits:
+    /// Daily becomes a send-and-done transfer, Outing a pocket, the rest of the budgets limits.
+    /// Only touches items that still have an old kind, so it's safe to run every time the app opens.
+    static func convertOldKinds(_ context: ModelContext) {
+        func converted(_ kind: ItemKind, name: String) -> ItemKind? {
+            switch kind {
+            case .spending:
+                return name.localizedCaseInsensitiveContains("daily") ? .transfer : .pocket
+            case .budget, .tracked:
+                if name == "Untracked" { return .limit }
+                return name.localizedCaseInsensitiveContains("outing") ? .pocket : .limit
+            default:
+                return nil
+            }
+        }
+        var changed = false
+        for plan in planItems(context) {
+            guard let kind = converted(plan.kind, name: plan.name) else { continue }
+            plan.kind = kind
+            if kind == .pocket && plan.name.localizedCaseInsensitiveContains("outing") {
+                plan.leftoverRaw = "buffer"
+            }
+            changed = true
+        }
+        for month in allMonths(context) {
+            for item in month.items ?? [] {
+                guard let kind = converted(item.kind, name: item.name) else { continue }
+                item.kind = kind
+                changed = true
+            }
+        }
+        if changed { try? context.save() }
     }
 
     // MARK: Months
@@ -174,6 +214,7 @@ enum Budget {
         for plan in planItems(context) {
             let item = MonthItem(name: plan.name, group: plan.group, kind: plan.kind,
                                  planned: plan.amount, order: plan.order, planItemID: plan.uid)
+            item.payFrom = plan.payFrom
             context.insert(item)
             item.month = month
         }
@@ -183,6 +224,9 @@ enum Budget {
             context.insert(income)
             income.month = month
         }
+        // A back-on-track plan and the thing being saved for are built into each new month.
+        Recovery.applyActive(to: month, context: context)
+        Wishes.apply(to: month, context: context)
         try? context.save()
         return month
     }
@@ -196,17 +240,19 @@ enum Budget {
                 item.name = p.name
                 item.group = p.group
                 item.kind = p.kind
-                item.planned = p.amount
+                item.planned = max(p.amount - item.planCut, 0)
                 item.order = p.order
+                item.payFrom = p.payFrom
             } else {
                 let item = MonthItem(name: p.name, group: p.group, kind: p.kind,
                                      planned: p.amount, order: p.order, planItemID: p.uid)
+                item.payFrom = p.payFrom
                 context.insert(item)
                 item.month = month
             }
         }
         let planIDs = Set(plan.map(\.uid))
-        for item in current where !planIDs.contains(item.planItemID ?? UUID()) && (item.expenses ?? []).isEmpty {
+        for item in current where !item.isSystem && !planIDs.contains(item.planItemID ?? UUID()) && (item.expenses ?? []).isEmpty {
             context.delete(item)
         }
         let sources = incomeSources(context)
@@ -243,6 +289,17 @@ enum Budget {
             return match
         }
         return items.first { $0.name == rule.itemName }
+    }
+
+    /// The pocket a card belongs to ("1234" or a Wallet card name), in this month.
+    static func cardItem(for card: String, in month: BudgetMonth, context: ModelContext) -> MonthItem? {
+        let key = card.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { return nil }
+        guard let plan = planItems(context).first(where: {
+            let match = $0.cardMatch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return !match.isEmpty && match == key
+        }) else { return nil }
+        return month.sortedItems.first { $0.planItemID == plan.uid }
     }
 
     static func remember(merchant: String, item: MonthItem, context: ModelContext) {
@@ -285,7 +342,10 @@ enum Budget {
         let expense = Expense(amount: abs(amount), merchant: merchant.trimmingCharacters(in: .whitespacesAndNewlines),
                               note: note, date: date, source: source, card: card)
         context.insert(expense)
-        if let month, let item = ruleItem(for: merchant, in: month, context: context) {
+        let sortMyself = UserDefaults.standard.bool(forKey: Prefs.sortAllKey)
+        if let month, !sortMyself,
+           let item = cardItem(for: card, in: month, context: context)
+                ?? ruleItem(for: merchant, in: month, context: context) {
             expense.item = item
             // A bill or savings transfer that's been paid is done.
             if item.kind.isOneOff { Bills.markPaid(item, on: date) }
@@ -342,9 +402,9 @@ struct MonthTotals {
         }
         for item in month.items ?? [] {
             planned += item.planned
-            spent += item.spent
+            spent += item.outflow
             plannedByGroup[item.group, default: 0] += item.planned
-            spentByGroup[item.group, default: 0] += item.spent
+            spentByGroup[item.group, default: 0] += item.outflow
             if item.kind.isFlexible {
                 flexiblePlanned += item.planned
                 flexibleSpent += item.spent
@@ -360,6 +420,8 @@ struct MonthTotals {
     /// Income (plus anything carried in) minus everything planned.
     var buffer: Double { income + carryIn - planned }
     var leftToSpend: Double { flexiblePlanned - flexibleSpent }
+    /// Planned income minus everything planned to go out.
+    var unplanned: Double { income - planned }
     /// What the month actually left: income received plus carry-in, minus everything that went out.
     var realLeftover: Double { incomeReceived + carryIn - spent - movedToSavings }
 }

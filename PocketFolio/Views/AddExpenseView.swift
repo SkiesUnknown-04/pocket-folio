@@ -277,6 +277,7 @@ struct PaymentSource {
         case "statement": label = "From your statement"; icon = "doc.text"
         case "billPay": label = "Marked paid in the app"; icon = "checkmark.circle"
         case "untracked", "balanceCheck": label = "From a balance check"; icon = "building.columns"
+        case "pocketUpdate": label = "From updating the balance"; icon = "arrow.triangle.2.circlepath"
         default: return nil
         }
     }

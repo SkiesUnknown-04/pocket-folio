@@ -45,7 +45,12 @@ struct RootView: View {
         }
         .onAppear {
             Budget.seedIfNeeded(context)
+            Budget.convertOldKinds(context)
             Budget.ensureCurrentMonth(context)
+            // Payday and "still want it?" reminders need permission once.
+            if UserDefaults.standard.bool(forKey: Prefs.bankAlertsKey) {
+                RenewalReminders.requestPermission { _ in }
+            }
             if faceIDLock { authenticate() }
         }
         .onChange(of: scenePhase) { _, phase in

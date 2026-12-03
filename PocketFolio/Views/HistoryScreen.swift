@@ -27,7 +27,7 @@ struct HistoryScreen: View {
                 }
                 ForEach(months) { month in
                     NavigationLink {
-                        MonthDetail(month: month)
+                        ReviewScreen(month: month)
                     } label: {
                         HistoryRow(month: month)
                     }

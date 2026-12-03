@@ -14,6 +14,8 @@ enum BankAlertParser {
         let amount: Double      // in AED
         let merchant: String
         let note: String
+        /// The card's last 4 digits, when the alert shows them. Used only to find its pocket.
+        var card: String = ""
     }
 
     /// The UAE dirham is pegged to the US dollar at this rate. Banks add a fee, so a USD amount is a close estimate.
@@ -47,7 +49,8 @@ enum BankAlertParser {
             // Other currencies come in later from the statement, already in AED.
             return nil
         }
-        return Payment(amount: amount, merchant: merchantName(in: text) ?? "", note: note)
+        return Payment(amount: amount, merchant: merchantName(in: text) ?? "", note: note,
+                       card: cardEnding(in: text) ?? "")
     }
 
     /// "Salary of AED 10,000.00 has been credited…" → 10000
@@ -83,6 +86,15 @@ enum BankAlertParser {
             return (code, value)
         }
         return nil
+    }
+
+    /// "Credit Card ending 1234" → "1234". Nil when the alert hides the digits.
+    static func cardEnding(in text: String) -> String? {
+        let pattern = #"\b(?:card|account)\b[^0-9]{0,24}?\d*?(\d{4})\b"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range(at: 1), in: text) else { return nil }
+        return String(text[range])
     }
 
     /// The text after " at " up to the next comma or full stop; otherwise what it was "for".

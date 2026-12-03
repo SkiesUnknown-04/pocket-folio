@@ -9,50 +9,103 @@ enum ItemGroup: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .fixed: return "Fixed expenses"
-        case .pockets: return "Transfers to pockets"
-        case .separate: return "Separate budgets"
+        case .fixed: return "Bills & transfers"
+        case .pockets: return "Pockets & savings"
+        case .separate: return "Limits"
         }
     }
 
     var shortTitle: String {
         switch self {
-        case .fixed: return "Fixed"
+        case .fixed: return "Bills"
         case .pockets: return "Pockets"
-        case .separate: return "Separate"
+        case .separate: return "Limits"
         }
     }
 
     /// The kinds an item in this group can be.
     var kinds: [ItemKind] {
         switch self {
-        case .fixed: return [.bill, .tracked]
-        case .pockets: return [.spending, .savings]
-        case .separate: return [.budget]
+        case .fixed: return [.bill, .transfer]
+        case .pockets: return [.pocket, .savings]
+        case .separate: return [.limit]
         }
     }
 }
 
 enum ItemKind: String, CaseIterable, Identifiable {
-    case bill, tracked, spending, savings, budget
+    case bill, transfer, pocket, savings, limit
+    /// Older names, converted to the ones above when the app opens.
+    case tracked, spending, budget
 
     var id: String { rawValue }
 
-    var label: String {
+    /// The five kinds you can pick from.
+    static let choices: [ItemKind] = [.bill, .transfer, .pocket, .savings, .limit]
+
+    /// What an older kind means now.
+    var role: ItemKind {
         switch self {
-        case .bill: return "Simple"
-        case .tracked: return "Tracked"
-        case .spending: return "Spending"
+        case .tracked, .budget: return .limit
+        case .spending: return .pocket
+        default: return self
+        }
+    }
+
+    var label: String {
+        switch role {
+        case .bill: return "Bill"
+        case .transfer: return "Transfer"
+        case .pocket: return "Pocket"
         case .savings: return "Savings"
-        case .budget: return "Budget"
+        default: return "Limit"
+        }
+    }
+
+    var explanation: String {
+        switch role {
+        case .bill: return "Paid once a month, like rent or a loan."
+        case .transfer: return "Sent once and done, like money you hand over. Not tracked after."
+        case .pocket: return "Its own account. You send money on payday, then it goes down as you spend."
+        case .savings: return "Moved to savings and left alone."
+        default: return "Stays in your current account, with a cap you try not to pass."
+        }
+    }
+
+    var group: ItemGroup {
+        switch role {
+        case .bill, .transfer: return .fixed
+        case .pocket, .savings: return .pockets
+        default: return .separate
         }
     }
 
     /// Spending is logged against it through the month.
-    var isFlexible: Bool { self == .tracked || self == .spending || self == .budget }
+    var isFlexible: Bool { role == .pocket || role == .limit }
 
-    /// Paid or moved in one go: a bill or a savings transfer.
-    var isOneOff: Bool { self == .bill || self == .savings }
+    /// Paid or moved in one go: a bill, a transfer or a savings transfer.
+    var isOneOff: Bool { role == .bill || role == .transfer || role == .savings }
+
+    var isPocket: Bool { role == .pocket }
+
+    /// Goes out on payday: everything except limits.
+    var isSent: Bool { isOneOff || isPocket }
+
+    /// "Pay", "Send", "Move".
+    var verb: String {
+        switch role {
+        case .bill: return "Pay"
+        case .savings: return "Move"
+        default: return "Send"
+        }
+    }
+}
+
+/// Items the app adds by itself (they have no plan item).
+enum Roles {
+    static let refillBuffer = "refill-buffer"
+    static let refillSavings = "refill-savings"
+    static let purchase = "purchase"
 }
 
 // MARK: - The plan (the template each new month is copied from)
@@ -65,11 +118,19 @@ final class PlanItem {
     var kindRaw: String = "bill"
     var amount: Double = 0
     var order: Int = 0
+    /// Pockets: "full" sends the whole amount each payday, "topUp" only fills it back up to the amount.
+    var refillRaw: String = "full"
+    /// Pockets: what happens to money left at month end, "keep" or "buffer".
+    var leftoverRaw: String = "keep"
+    /// Pockets: a card's last 4 digits (or its Wallet name); its payments go straight in.
+    var cardMatch: String = ""
+    /// The income that pays for it (its name). Empty means the first income.
+    var payFrom: String = ""
 
     init(name: String, group: ItemGroup, kind: ItemKind, amount: Double = 0, order: Int = 0) {
         self.uid = UUID()
         self.name = name
-        self.groupRaw = group.rawValue
+        self.groupRaw = kind.group.rawValue
         self.kindRaw = kind.rawValue
         self.amount = amount
         self.order = order
@@ -82,7 +143,20 @@ final class PlanItem {
 
     var kind: ItemKind {
         get { ItemKind(rawValue: kindRaw) ?? .bill }
-        set { kindRaw = newValue.rawValue }
+        set {
+            kindRaw = newValue.rawValue
+            groupRaw = newValue.group.rawValue
+        }
+    }
+
+    var refillsToLimit: Bool {
+        get { refillRaw == "topUp" }
+        set { refillRaw = newValue ? "topUp" : "full" }
+    }
+
+    var leftoverToBuffer: Bool {
+        get { leftoverRaw == "buffer" }
+        set { leftoverRaw = newValue ? "buffer" : "keep" }
     }
 }
 
@@ -154,9 +228,23 @@ final class MonthItem {
     var order: Int = 0
     /// A bill marked paid, or a savings transfer marked moved.
     var isDone: Bool = false
-    /// When the bill was marked paid.
+    /// When the bill was marked paid (or the pocket's money sent).
     var paidAt: Date?
     var month: BudgetMonth?
+    /// Pockets: money kept from last month.
+    var carriedIn: Double = 0
+    /// Pockets: top-ups during the month (negative when it gave money to another pocket).
+    var extraIn: Double = 0
+    /// Pockets: the part of the top-ups that came from the current account.
+    var extraFromCurrent: Double = 0
+    /// The income that pays for it (its name).
+    var payFrom: String = ""
+    /// Set for items the app adds: a back-on-track refill or money set aside for something to buy.
+    var systemRole: String = ""
+    /// The plan or the thing to buy a system item belongs to.
+    var linkUID: UUID?
+    /// How much a back-on-track plan lowered it this month.
+    var planCut: Double = 0
 
     @Relationship(deleteRule: .cascade, inverse: \Expense.item)
     var expenses: [Expense]? = []
@@ -164,7 +252,7 @@ final class MonthItem {
     init(name: String, group: ItemGroup, kind: ItemKind, planned: Double, order: Int, planItemID: UUID?) {
         self.uid = UUID()
         self.name = name
-        self.groupRaw = group.rawValue
+        self.groupRaw = kind.group.rawValue
         self.kindRaw = kind.rawValue
         self.planned = planned
         self.order = order
@@ -178,8 +266,13 @@ final class MonthItem {
 
     var kind: ItemKind {
         get { ItemKind(rawValue: kindRaw) ?? .bill }
-        set { kindRaw = newValue.rawValue }
+        set {
+            kindRaw = newValue.rawValue
+            groupRaw = newValue.group.rawValue
+        }
     }
+
+    var isSystem: Bool { !systemRole.isEmpty }
 
     var sortedExpenses: [Expense] {
         (expenses ?? []).sorted { $0.date > $1.date }
@@ -198,7 +291,22 @@ final class MonthItem {
         return logged
     }
 
-    var left: Double { planned - spent }
+    var left: Double { kind.isPocket ? pocketLeft : planned - spent }
+
+    /// Pockets: what was sent this month.
+    var sent: Double { isDone ? planned : 0 }
+
+    /// Pockets: everything that goes in this month (kept, sent and top-ups).
+    var cap: Double { carriedIn + planned + extraIn }
+
+    /// Pockets: what's in the pocket's account now.
+    var pocketLeft: Double { carriedIn + sent + extraIn - logged }
+
+    /// What left the current account for it. A pocket's spending comes out of its own account.
+    var outflow: Double {
+        if kind.isPocket { return sent + extraFromCurrent }
+        return spent
+    }
 
     /// Payments that came from the bank (alerts, statement, Wallet), not from marking it paid in the app.
     var loggedFromBank: Double {
@@ -365,4 +473,105 @@ final class BalanceCheck {
 
     /// Account minus what's owed on the card.
     var net: Double { accountBalance - cardOwed }
+}
+
+// MARK: - Buffer, back on track, things to buy
+
+/// Money in or out of the buffer account. Refills and set-asides marked sent on payday add to it too.
+@Model
+final class BufferEntry {
+    var uid: UUID = UUID()
+    var date: Date = Date()
+    var amount: Double = 0
+    var note: String = ""
+    /// "start", "adjust", "sweep", "cover", "purchase", "bought"
+    var kindRaw: String = "adjust"
+
+    init(amount: Double, note: String, kind: String, date: Date = Date()) {
+        self.uid = UUID()
+        self.amount = amount
+        self.note = note
+        self.kindRaw = kind
+        self.date = date
+    }
+}
+
+/// Something that pushed the month off plan: money taken from the buffer or savings,
+/// or extra taken from the current account.
+@Model
+final class Slip {
+    var uid: UUID = UUID()
+    var date: Date = Date()
+    var amount: Double = 0
+    var note: String = ""
+    /// "buffer", "savings" or "current"
+    var sourceRaw: String = "buffer"
+    /// The back-on-track plan that covers it.
+    var planUID: UUID?
+    /// "Let it go": no plan needed.
+    var isDismissed: Bool = false
+
+    init(amount: Double, source: String, note: String, date: Date = Date()) {
+        self.uid = UUID()
+        self.amount = amount
+        self.sourceRaw = source
+        self.note = note
+        self.date = date
+    }
+}
+
+/// A plan to win money back over a few months.
+@Model
+final class RecoveryPlan {
+    var uid: UUID = UUID()
+    var createdAt: Date = Date()
+    var total: Double = 0
+    var months: Int = 3
+    /// How much of the total goes back to the buffer; the rest goes back to savings.
+    var bufferPart: Double = 0
+    var bufferFirst: Bool = true
+    /// Monthly cuts, as "planItemUUID=amount;…"
+    var cutsText: String = ""
+    /// Monthly amount taken from money the plan doesn't use.
+    var unplannedPerMonth: Double = 0
+    /// Paid back outside payday (month-end leftovers).
+    var extraPaid: Double = 0
+    var isActive: Bool = true
+    var finishedAt: Date?
+    var celebrated: Bool = false
+
+    init(total: Double, months: Int) {
+        self.uid = UUID()
+        self.createdAt = Date()
+        self.total = total
+        self.months = months
+    }
+}
+
+/// Something to buy, saved up for one at a time.
+@Model
+final class WishItem {
+    var uid: UUID = UUID()
+    var name: String = ""
+    var price: Double = 0
+    var isNeed: Bool = false
+    var dueDate: Date?
+    /// Wants wait 7 days before they join the list.
+    var waitUntil: Date?
+    /// Set aside each payday while it's at the top of the list.
+    var monthly: Double = 0
+    var order: Int = 0
+    /// Saved outside payday.
+    var extraSaved: Double = 0
+    var createdAt: Date = Date()
+    var boughtAt: Date?
+    var droppedAt: Date?
+
+    init(name: String, price: Double, isNeed: Bool) {
+        self.uid = UUID()
+        self.name = name
+        self.price = price
+        self.isNeed = isNeed
+        self.createdAt = Date()
+    }
 }

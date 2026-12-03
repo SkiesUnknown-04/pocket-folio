@@ -4,21 +4,28 @@ Your monthly budget on iPhone: plan the month, track what actually goes out, and
 
 ## What the app does
 
-- **Month**: what's left to spend, income, planned and spent, and your surplus buffer. Tick income as it arrives and bills as you pay them, see each spending item against its plan, and mark savings transfers as moved. The **+** button adds a payment.
+Built to be calm and easy to follow (designed with ADHD in mind): one number and one next step at a time.
+
+- **Five kinds of item**: **Bill** (paid once), **Transfer** (sent and done, not tracked after, like Daily), **Pocket** (its own account: sent on payday, then it goes down as you spend, like Cyber and Outing), **Savings** (moved and left alone) and **Limit** (a cap in your current account, like Health or Judo).
+- **Month**: a top box that changes with the month. Before payday it counts down to the next income. When a salary arrives it says how many transfers to make. After that it shows what you can spend today from your daily pocket and the one next thing to do (sort payments, close last month, the Sunday money check). When something unexpected happens it shows how much there is to win back.
+- **Payday, one transfer at a time**: the amount, a Copy amount button, then **Done**. Leave halfway and it picks up where you stopped. A salary alert sends a notification with how many transfers are waiting. The payday list shows each income's transfers and whether every dirham has a job.
+- **Pockets**: each pocket keeps its balance from month to month. Its bar goes down as you spend, with a mark for where it should be today, and a pace: Steady, Slow down a bit, or Needs a top-up. Update the balance instead of logging every payment, top it up from the buffer, another pocket or the current account, and choose whether payday sends the full amount or tops it up to the limit.
+- **Cards**: link a pocket's card by its last 4 digits. Bank alerts that show the card go straight into the pocket; anything else waits in **To sort**, one payment at a time with a suggested home (Yes, Somewhere else, or Later). Or switch on "Sort every card payment myself".
+- **Buffer**: a real account with its own balance. Month-end leftovers, back-on-track refills and money set aside for things to buy land here. Shows how many months of bills it covers.
+- **Month end in one tap**: each pocket's leftover stays or goes to the buffer, as you usually choose; unplanned money from the current account goes to the buffer or stays. "You kept AED X" first, then **Looks good**.
+- **Back on track**: when you take money from the buffer or savings (or need extra from the current account), the app adds it up and builds a plan: 1, 2 or 3 months, what to refill first, and which pockets or limits give a bit each month (it suggests money with no job first, then Outing). Payday then sends less to those pockets and adds the refill transfer by itself.
+- **Things to buy**: add something with its price, need or want, and an optional date. Wants wait 7 days first. Save up a monthly amount (set aside on payday, kept in the buffer account) or buy it now from the buffer and win it back. One at a time: needs first, then the earliest date, then the cheapest.
+- **Sunday money check**: sort, check each pocket, done. About three minutes.
 - **Months start when you choose**: set the start day in Settings (1st–28th). A month is named after the calendar month most of its days fall in, so 25 Nov – 24 Dec is "December".
-- **Two or more incomes**, each with the day it usually arrives.
-- **Payments to sort**: Apple Pay payments logged by the Shortcuts automation wait on the Month tab until you put them in an item. Switch on "Always put … in …" once and the next payment from that store sorts itself (merchant rules).
-- **Plan**: the template each new month is copied from. Fixed expenses (Simple or Tracked), transfers to pockets (Spending or Savings) and separate budgets. Changes apply from the next month, or tap **Use this plan for the current month**. You can also change an item's plan for one month from the item itself.
-- **Review**: planned against spent for each part of the budget, then suggestions worked out from your numbers (items that went over, items that keep running over their plan with a button to raise it, leftovers to move to savings, a thin buffer, bills not marked paid, payments still to sort). Close the month when you're done.
+- **Plan**: the template each new month is copied from. Tap ⓘ on an item to change its kind, which income pays it, and a pocket's card and refill settings.
+- **Review**: planned against what went out, then suggestions worked out from your numbers.
 - **History**: every month, with a chart of what went out.
-- **Subscriptions** (Settings, or the Cyber item): each subscription with its price, how often it's billed and the next renewal. Shows the monthly total against the Cyber plan, an optional reminder at 10:00 the day before each renewal, and a "renewing this week" note in the review.
-- **Written monthly review**: on iPhones with Apple Intelligence, the review starts with a short summary written on the phone from the month's numbers. Nothing is sent out.
-- **Bank alerts** (off by default): a Shortcuts automation on the bank app's notifications (iOS 27) or its text messages hands the alert to **Log Bank Alert**. Only the amount, store and time are kept. A purchase that also came through Apple Pay is counted once. Settings → Bank alerts has a test box to paste an alert into.
-- **Safe to spend**: once you've done a balance check, the Month summary shows what's genuinely free: the bank balance (your last check, moved on by everything tracked since) plus income still to come, minus bills still to pay, savings not yet moved and what's left in your budgets. Untracked spending lowers it automatically. Tap it for the breakdown.
-- **Closing a month** carries the real result over: what the month actually left (income received minus everything out, untracked included) goes to next month's buffer or savings; a shortfall comes out of next month's buffer or a budget you pick. The Month and Plan tabs show it.
-- **Balance check** (card on the Month tab): type what the bank shows (and what you owe on the credit card). The first time it's your starting point; after that the app adds up income received, bills paid, spending logged and money moved to savings since then, and shows what isn't tracked. Find it in your statement, take it from your budgets (their "left" drops right away), or take it all from the buffer. If untracked money keeps showing up, the review suggests an "Other" budget. Optional Sunday reminder.
-- **Statement import**: pick a CSV statement; the app finds the date, description and amount columns, shows what it found, skips payments already in the app and adds the rest to sort.
-- **Privacy**: no bank login, no account, no server. Optional Face ID lock, the screen is hidden in the app switcher, and **Export a backup** saves everything as a JSON file.
+- **Subscriptions** (Settings, or the Cyber pocket): price, cycle and next renewal; the Cyber pocket shows what's due before the month ends.
+- **Written monthly review** and **Ask Claude about this month**, as before.
+- **Bank alerts** (off by default): a Shortcuts automation hands the alert to **Log Bank Alert**. Only the amount, store, time and the card's last 4 digits are kept.
+- **Balance check**: type what the bank shows and see what isn't tracked.
+- **Statement import**: pick a CSV statement and add what's missing.
+- **Privacy**: no bank login, no account, no server. Optional Face ID lock. **Export a backup** saves everything as a JSON file and **Import a backup** brings one back (it replaces what's in the app).
 
 ## Logging Apple Pay payments
 

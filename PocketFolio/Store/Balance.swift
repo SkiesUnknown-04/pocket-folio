@@ -42,20 +42,31 @@ enum BalanceEngine {
                 result.incomeReceived += income.amount
             }
             // Bills and savings ticked without a payment logged count at their planned amount.
-            for item in month.items ?? [] where item.kind.isOneOff && item.isDone && item.logged == 0 && inRange(item.paidAt) {
-                if item.kind == .savings {
-                    result.movedToSavings += item.planned
-                } else {
+            // Money sent to a pocket leaves the current account at its planned amount.
+            for item in month.items ?? [] where item.isDone && inRange(item.paidAt) {
+                if item.kind.isPocket {
                     result.billsPaid += item.planned
+                } else if item.kind.isOneOff && item.logged == 0 {
+                    if item.kind == .savings {
+                        result.movedToSavings += item.planned
+                    } else {
+                        result.billsPaid += item.planned
+                    }
                 }
             }
         }
 
         let expenses = (try? context.fetch(FetchDescriptor<Expense>())) ?? []
         for expense in expenses where inRange(expense.date) {
-            switch expense.item?.kind {
-            case .some(.bill): result.billsPaid += expense.amount
-            case .some(.savings): result.movedToSavings += expense.amount
+            guard let kind = expense.item?.kind else {
+                result.spendingLogged += expense.amount
+                continue
+            }
+            // Pocket spending comes out of the pocket's own account, not this one.
+            if kind.isPocket { continue }
+            switch kind.role {
+            case .bill, .transfer: result.billsPaid += expense.amount
+            case .savings: result.movedToSavings += expense.amount
             default: result.spendingLogged += expense.amount
             }
         }
@@ -67,7 +78,7 @@ enum BalanceEngine {
         if let item = month.sortedItems.first(where: { $0.planItemID == nil && $0.name == "Untracked" }) {
             return item
         }
-        let item = MonthItem(name: "Untracked", group: .separate, kind: .budget, planned: 0, order: 10_000, planItemID: nil)
+        let item = MonthItem(name: "Untracked", group: .separate, kind: .limit, planned: 0, order: 10_000, planItemID: nil)
         context.insert(item)
         item.month = month
         return item
@@ -105,7 +116,7 @@ enum BalanceEngine {
     }
 }
 
-/// "Quick balance check?" every Sunday at 10:00.
+/// The Sunday money check, every Sunday at 10:00.
 enum BalanceReminder {
     static let id = "balance-weekly"
 
@@ -118,8 +129,8 @@ enum BalanceReminder {
         when.hour = 10
         when.minute = 0
         let content = UNMutableNotificationContent()
-        content.title = "Quick balance check?"
-        content.body = "Type what your bank shows and see if anything slipped through."
+        content.title = "Sunday money check"
+        content.body = "About 3 minutes: sort a few payments and check your pockets."
         content.sound = .default
         center.add(UNNotificationRequest(identifier: id, content: content,
                                          trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: true)))
@@ -146,11 +157,13 @@ struct SafeToSpend {
         var result = SafeToSpend(check: latest,
                                  sinceCheck: BalanceEngine.compare(since: latest, until: now, context: context))
         for item in month.items ?? [] {
-            switch item.kind {
-            case .bill:
+            switch item.kind.role {
+            case .bill, .transfer:
                 if !item.isDone { result.billsDue += max(item.planned - item.logged, 0) }
             case .savings:
                 if !item.isDone { result.savingsDue += max(item.planned - item.logged, 0) }
+            case .pocket:
+                if !item.isDone { result.billsDue += item.planned }
             default:
                 result.budgetsLeft += max(item.planned - item.spent, 0)
             }

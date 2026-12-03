@@ -41,8 +41,8 @@ enum ClaudeInsights {
             lines.append("")
             lines.append("\(group.title): \(Money.aed(t.spentByGroup[group] ?? 0)) out of \(Money.aed(t.plannedByGroup[group] ?? 0)) planned")
             for item in items {
-                switch item.kind {
-                case .bill:
+                switch item.kind.role {
+                case .bill, .transfer:
                     lines.append("- \(label(item)): \(Money.aed(item.planned)) planned, \(item.isDone ? "paid \(Money.aed(item.spent))" : "not paid yet")")
                 case .savings:
                     lines.append("- \(label(item)) (savings): \(Money.aed(item.planned)) planned, \(item.isDone ? "moved" : "not moved yet")")

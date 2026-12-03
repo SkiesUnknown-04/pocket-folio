@@ -50,7 +50,7 @@ enum SuggestionEngine {
                                   message: "\(unsortedCount) \(noun) an item, so they aren’t counted yet."))
         }
 
-        let unpaid = month.sortedItems.filter { $0.kind == .bill && !$0.isDone && $0.logged == 0 && $0.planned > 0 }
+        let unpaid = month.sortedItems.filter { $0.kind.role == .bill && !$0.isDone && $0.logged == 0 && $0.planned > 0 }
         if !unpaid.isEmpty {
             let names = unpaid.prefix(3).map(\.name).joined(separator: ", ")
             let more = unpaid.count > 3 ? " and \(unpaid.count - 3) more" : ""
@@ -58,9 +58,10 @@ enum SuggestionEngine {
                                   message: "\(names)\(more)."))
         }
 
-        for item in month.sortedItems where item.kind.isFlexible && item.planned > 0 && item.spent > item.planned + 0.5 {
+        for item in month.sortedItems where item.kind.isFlexible && item.planned > 0 && item.left < -0.5 {
+            let limit = item.kind.isPocket ? item.cap : item.planned
             out.append(Suggestion(tone: .watch, title: item.name,
-                                  message: "Went over by \(Money.aed(item.spent - item.planned)): \(Money.aed(item.spent)) against a plan of \(Money.aed(item.planned))."))
+                                  message: "Went over by \(Money.aed(-item.left)): \(Money.aed(item.spent)) against \(Money.aed(limit))."))
         }
 
         // Averages over this month and up to two before it.

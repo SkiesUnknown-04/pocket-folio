@@ -72,7 +72,7 @@ struct ReviewScreen: View {
             AskClaudeSheet(month: month)
         }
         .sheet(isPresented: $closing) {
-            CloseMonthSheet(month: month) { dismiss() }
+            SweepView(month: month)
         }
     }
 
@@ -133,7 +133,7 @@ struct ReviewScreen: View {
             month.movedToSavings = amount
         case let .addPlanItem(name, amount):
             let next = (plan.map(\.order).max() ?? -1) + 1
-            context.insert(PlanItem(name: name, group: .separate, kind: .budget, amount: amount, order: next))
+            context.insert(PlanItem(name: name, group: .separate, kind: .limit, amount: amount, order: next))
         }
         try? context.save()
     }

@@ -87,9 +87,10 @@ extension Color {
     }
 
     static func kind(_ kind: ItemKind) -> Color {
-        switch kind {
-        case .tracked: return .pfWarn
+        switch kind.role {
+        case .limit: return .pfWarn
         case .savings: return .pfGood
+        case .pocket: return .pfAccent
         default: return .secondary
         }
     }

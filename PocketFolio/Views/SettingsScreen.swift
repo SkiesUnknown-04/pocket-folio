@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UniformTypeIdentifiers
 
 struct BackupLink: Identifiable {
     let id = UUID()
@@ -18,8 +19,12 @@ struct SettingsScreen: View {
     @AppStorage(Prefs.leaveOutNamesKey) private var leaveOutNames = true
     @Query private var rules: [MerchantRule]
     @Query private var subscriptions: [SubscriptionItem]
+    @Query private var plan: [PlanItem]
     @State private var backup: BackupLink?
     @State private var backupError = false
+    @State private var importing = false
+    @State private var pendingImport: URL?
+    @State private var importMessage: String?
 
     var body: some View {
         Form {
@@ -59,6 +64,11 @@ struct SettingsScreen: View {
 
             Section("Sorting") {
                 NavigationLink {
+                    CardsView()
+                } label: {
+                    LabeledContent("Pocket cards", value: "\(plan.filter { $0.kind.isPocket && !$0.cardMatch.isEmpty }.count)")
+                }
+                NavigationLink {
                     RulesView()
                 } label: {
                     LabeledContent("Merchant rules", value: "\(rules.count)")
@@ -76,7 +86,7 @@ struct SettingsScreen: View {
                 }
                 Toggle("Written monthly review", isOn: $writtenReview)
                     .disabled(!MonthWriter.isAvailable)
-                Toggle("Sunday balance check reminder", isOn: $balanceReminder)
+                Toggle("Sunday money check reminder", isOn: $balanceReminder)
             } header: {
                 Text("Suggestions")
             } footer: {
@@ -100,10 +110,15 @@ struct SettingsScreen: View {
                 } label: {
                     Label("Export a backup", systemImage: "square.and.arrow.up")
                 }
+                Button {
+                    importing = true
+                } label: {
+                    Label("Import a backup", systemImage: "square.and.arrow.down")
+                }
             } header: {
                 Text("Privacy and data")
             } footer: {
-                Text("No bank login. Your budget stays on this iPhone and in its iCloud backup. The backup file has all your months, payments and plan.")
+                Text("No bank login. Your budget stays on this iPhone and in its iCloud backup. The backup file has all your months, payments, plan, pockets, buffer and things to buy. Importing one replaces what’s in the app.")
             }
         }
         .navigationTitle("Settings")
@@ -122,6 +137,31 @@ struct SettingsScreen: View {
         }
         .alert("Couldn’t make the backup", isPresented: $backupError) {
             Button("OK", role: .cancel) {}
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
+            if case let .success(url) = result { pendingImport = url }
+        }
+        .confirmationDialog("Replace everything with this backup?", isPresented: Binding(
+            get: { pendingImport != nil }, set: { if !$0 { pendingImport = nil } }), titleVisibility: .visible) {
+            Button("Replace with the backup", role: .destructive) { runImport() }
+            Button("Cancel", role: .cancel) { pendingImport = nil }
+        } message: {
+            Text("Everything in Pocket Folio now is swapped for what’s in the file. Export a backup first if you might want today’s data back.")
+        }
+        .alert(importMessage ?? "", isPresented: Binding(
+            get: { importMessage != nil }, set: { if !$0 { importMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        }
+    }
+
+    private func runImport() {
+        guard let url = pendingImport else { return }
+        pendingImport = nil
+        do {
+            let count = try Backup.restore(from: url, context: context)
+            importMessage = "Backup imported: \(count == 1 ? "1 month" : "\(count) months") of data."
+        } catch {
+            importMessage = "That file couldn’t be read as a Pocket Folio backup. Nothing was changed."
         }
     }
 
@@ -194,80 +234,3 @@ struct RulesView: View {
     }
 }
 
-/// Everything in the app as a JSON file you can keep.
-enum Backup {
-    struct Payment: Codable {
-        var amount: Double
-        var merchant: String
-        var note: String
-        var date: Date
-        var source: String
-    }
-
-    struct Item: Codable {
-        var name: String
-        var group: String
-        var kind: String
-        var amount: Double
-        var done: Bool?
-        var payments: [Payment]?
-    }
-
-    struct Income: Codable {
-        var name: String
-        var amount: Double
-        var day: Int
-        var received: Bool?
-    }
-
-    struct Month: Codable {
-        var title: String
-        var start: Date
-        var end: Date
-        var closed: Bool
-        var items: [Item]
-        var incomes: [Income]
-    }
-
-    struct File: Codable {
-        var app = "Pocket Folio"
-        var exportedAt: Date
-        var plan: [Item]
-        var incomes: [Income]
-        var months: [Month]
-        var unsortedPayments: [Payment]
-    }
-
-    static func payment(_ e: Expense) -> Payment {
-        Payment(amount: e.amount, merchant: e.merchant, note: e.note, date: e.date, source: e.sourceRaw)
-    }
-
-    static func write(context: ModelContext) throws -> URL {
-        let plan = Budget.planItems(context).map {
-            Item(name: $0.name, group: $0.groupRaw, kind: $0.kindRaw, amount: $0.amount, done: nil, payments: nil)
-        }
-        let incomes = Budget.incomeSources(context).map {
-            Income(name: $0.name, amount: $0.amount, day: $0.expectedDay, received: nil)
-        }
-        let months = Budget.allMonths(context).map { m in
-            Month(title: Budget.title(for: m), start: m.startDate, end: m.endDate, closed: m.isClosed,
-                  items: m.sortedItems.map { i in
-                      Item(name: i.name, group: i.groupRaw, kind: i.kindRaw, amount: i.planned,
-                           done: i.isDone, payments: i.sortedExpenses.map(payment))
-                  },
-                  incomes: m.sortedIncomes.map { Income(name: $0.name, amount: $0.amount, day: $0.expectedDay, received: $0.received) })
-        }
-        let all = (try? context.fetch(FetchDescriptor<Expense>())) ?? []
-        let file = File(exportedAt: Date(), plan: plan, incomes: incomes, months: months,
-                        unsortedPayments: all.filter { $0.item == nil }.map(payment))
-
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(file)
-        let stamp = Date().formatted(.iso8601.year().month().day())
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Pocket Folio backup \(stamp).json")
-        try data.write(to: url, options: .atomic)
-        return url
-    }
-}

@@ -56,11 +56,17 @@ struct LogBankAlertIntent: AppIntent {
         let context = PocketStore.container.mainContext
         if let salary = BankAlertParser.salary(in: text) {
             Budget.markIncomeReceived(amount: salary, date: Date(), context: context)
+            // Time for payday: say how many transfers are waiting.
+            let month = Budget.ensureCurrentMonth(context)
+            let due = Payday.due(in: month)
+            let name = due.first.flatMap { Payday.income(for: $0, in: month)?.name } ?? "Your salary"
+            Payday.notifyArrived(incomeName: name, count: due.count)
             return .result()
         }
         guard let payment = BankAlertParser.parse(text) else { return .result() }
         // The Wallet automation may already have logged the same purchase.
-        Budget.logPayment(amount: payment.amount, merchant: payment.merchant, card: "",
+        // The card's last 4 digits send it to its pocket.
+        Budget.logPayment(amount: payment.amount, merchant: payment.merchant, card: payment.card,
                           date: Date(), source: "bankAlert", context: context,
                           duplicateWindow: 15 * 60, note: payment.note)
         return .result()

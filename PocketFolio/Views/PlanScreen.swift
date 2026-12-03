@@ -178,21 +178,100 @@ struct AllocationBar: View {
 
 struct PlanItemRow: View {
     @Bindable var item: PlanItem
+    @State private var showingSettings = false
 
     var body: some View {
         HStack(spacing: 10) {
             TextField("Name", text: $item.name)
-            if item.group.kinds.count > 1 {
-                Menu {
-                    ForEach(item.group.kinds) { kind in
-                        Button(kind.label) { item.kind = kind }
+            Menu {
+                ForEach(ItemKind.choices) { kind in
+                    Button {
+                        withAnimation(.snappy) { item.kind = kind }
+                    } label: {
+                        if kind == item.kind.role {
+                            Label(kind.label, systemImage: "checkmark")
+                        } else {
+                            Text(kind.label)
+                        }
                     }
-                } label: {
-                    KindChip(kind: item.kind)
                 }
-                .accessibilityLabel("Type: \(item.kind.label)")
+            } label: {
+                KindChip(kind: item.kind)
             }
+            .accessibilityLabel("Type: \(item.kind.label)")
             AmountField(value: $item.amount, width: 96)
+            Button {
+                showingSettings = true
+            } label: {
+                Image(systemName: "info.circle")
+                    .foregroundStyle(Color.pfAccent)
+                    .frame(width: 32, height: 44)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Settings for \(item.name)")
+        }
+        .sheet(isPresented: $showingSettings) {
+            PlanItemSettingsView(item: item)
+        }
+    }
+}
+
+/// One plan item: its kind, which income pays it, and (for pockets) its card and how it refills.
+struct PlanItemSettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var item: PlanItem
+    @Query(sort: \IncomeSource.order) private var incomes: [IncomeSource]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Name", text: $item.name)
+                    HStack {
+                        Text("Each month")
+                        Spacer()
+                        AmountField(value: $item.amount, width: 140)
+                    }
+                }
+
+                Section {
+                    Picker("Kind", selection: Binding(get: { item.kind.role }, set: { item.kind = $0 })) {
+                        ForEach(ItemKind.choices) { kind in
+                            Text(kind.label).tag(kind)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } header: {
+                    Text("Kind")
+                } footer: {
+                    Text(item.kind.explanation)
+                }
+
+                if item.kind.isSent && !incomes.isEmpty {
+                    Section {
+                        Picker("Paid from", selection: $item.payFrom) {
+                            Text("\(incomes.first?.name ?? "First income") (usual)").tag("")
+                            ForEach(incomes.dropFirst()) { income in
+                                Text(income.name).tag(income.name)
+                            }
+                        }
+                    } footer: {
+                        Text("On payday, it shows up when this income arrives.")
+                    }
+                }
+
+                if item.kind.isPocket {
+                    PocketSettingsSections(plan: item)
+                }
+            }
+            .navigationTitle(item.name.isEmpty ? "Item" : item.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
         }
     }
 }
