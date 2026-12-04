@@ -38,7 +38,7 @@ struct BankAlertsSetupView: View {
                             Text(payment.note).font(.footnote).foregroundStyle(.secondary)
                         }
                     } else {
-                        Text("This isn’t a payment that went through (declined, a code, money coming in, or a currency other than AED or USD), so it would be skipped.")
+                        Text("This doesn’t look like a payment that went through (a normal text, declined, a code, money coming in, or a currency other than AED or USD), so it would be skipped.")
                             .foregroundStyle(.secondary)
                     }
                 }

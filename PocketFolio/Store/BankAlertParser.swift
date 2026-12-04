@@ -32,10 +32,17 @@ enum BankAlertParser {
         "otp", "one time password", "one-time password", "verification code", "reversal", "reversed", "refund"
     ]
 
+    /// Wording every bank payment alert has. A chat message that happens to mention "AED" doesn't.
+    private static let bankWords = [
+        "purchase", "debited", "card ending", "funds transfer", "withdraw", "avl", "available balance",
+        "cr. limit", "cr.limit", "credit limit", "has been used"
+    ]
+
     static func parse(_ raw: String) -> Payment? {
         let text = clean(raw)
         let lower = text.lowercased()
         if skipWords.contains(where: { lower.contains($0) }) { return nil }
+        guard bankWords.contains(where: { lower.contains($0) }) else { return nil }
         // Money coming in is never spending.
         if lower.contains("credited") && !lower.contains("debited") { return nil }
         guard let money = firstMoney(in: text) else { return nil }

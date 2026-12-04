@@ -332,7 +332,20 @@ enum Budget {
         seedIfNeeded(context)
         guard abs(amount) > 0 else { return nil }
         if let window = duplicateWindow,
-           likelyDuplicate(amount: amount, date: date, within: window, context: context) != nil {
+           let existing = likelyDuplicate(amount: amount, date: date, within: window, context: context) {
+            // Apple Pay may have logged it first without the card's digits. The bank alert has them,
+            // so the payment can still go to its pocket.
+            let digits = card.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !digits.isEmpty, existing.item == nil, existing.card != digits {
+                existing.card = digits
+                if !UserDefaults.standard.bool(forKey: Prefs.sortAllKey),
+                   let found = self.month(containing: existing.date, in: context),
+                   let item = cardItem(for: digits, in: found, context: context) {
+                    existing.item = item
+                    if item.kind.isOneOff { Bills.markPaid(item, on: existing.date) }
+                }
+                try? context.save()
+            }
             return nil
         }
         // Only sort into a month that exists; older payments wait unsorted instead of creating past months.
