@@ -52,7 +52,7 @@ struct SettingsScreen: View {
                 .labelsHidden()
                 if monthStyle != "calm" {
                     Toggle("Show done items", isOn: $showDone)
-                    Toggle("Show where the income goes", isOn: $showSplit)
+                    Toggle("Show the income bar in the summary", isOn: $showSplit)
                 }
             } header: {
                 Text("Month screen")

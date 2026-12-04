@@ -98,6 +98,8 @@ struct DetailedMonthScreen: View {
     @Query(sort: \PlanItem.order) private var planItems: [PlanItem]
     @AppStorage(Prefs.showDoneKey) private var showDone = true
     @AppStorage(Prefs.showSplitKey) private var showSplit = true
+    @AppStorage(Prefs.doneOpenKey) private var doneOpen = false
+    @AppStorage(Prefs.bigNumberKey) private var bigNumber = 0
 
     @State private var sheet: MonthSheet?
     @State private var paydayOpen = false
@@ -134,9 +136,6 @@ struct DetailedMonthScreen: View {
                 savingsSection(month)
                 backOnTrackSection
                 thingsToBuySection
-                if showSplit {
-                    SplitCard(month: month, numbers: numbers) { tableOpen = true }
-                }
                 unexpectedRow
             }
             .padding(.horizontal, 16)
@@ -224,43 +223,75 @@ struct DetailedMonthScreen: View {
         return open + planLeft
     }
 
+    private struct BigChoice {
+        let title: String
+        let value: Double
+        let note: String
+    }
+
+    /// The big number: tap it to switch. The choice is remembered.
+    private func bigChoice(_ month: BudgetMonth, _ n: MonthNumbers) -> BigChoice {
+        switch bigNumber {
+        case 1:
+            return BigChoice(title: "Still to send", value: n.stillToSend,
+                             note: "\(n.sendDoneCount) of \(n.sendCount) done · \(Money.aed(n.sendDone)) sent and paid")
+        case 2:
+            return BigChoice(title: n.noJob >= -0.004 ? "No job yet" : "Planned more than income", value: n.noJob,
+                             note: n.noJob >= 0.5 ? "Goes to the buffer at month end" : "Income minus everything planned")
+        default:
+            var parts = Pockets.items(in: month).map { "\($0.name) \(Money.aed(max($0.pocketLeft, 0)))" }
+            if n.limits > 0.004 { parts.append("Limits \(Money.aed(n.limitsLeft))") }
+            return BigChoice(title: "Left to spend", value: n.leftToSpend, note: parts.joined(separator: " · "))
+        }
+    }
+
     private func hero(_ month: BudgetMonth, _ n: MonthNumbers) -> some View {
-        let pockets = Pockets.items(in: month)
-        var parts = pockets.map { "\($0.name) \(Money.aed(max($0.pocketLeft, 0)))" }
-        if n.limits > 0.004 { parts.append("Limits \(Money.aed(n.limitsLeft))") }
+        let big = bigChoice(month, n)
         return VStack(alignment: .leading, spacing: 14) {
-            Button {
-                tableOpen = true
-            } label: {
-                HStack(alignment: .top) {
+            HStack(alignment: .top) {
+                Button {
+                    withAnimation(.snappy) { bigNumber = (bigNumber + 1) % 3 }
+                } label: {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Left to spend")
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.75))
-                        Text(Money.aed(n.leftToSpend))
+                        HStack(spacing: 6) {
+                            Text(big.title)
+                            Image(systemName: "arrow.left.arrow.right").font(.caption2)
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.75))
+                        Text(Money.aed(big.value))
                             .font(.system(size: 44, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .minimumScaleFactor(0.5)
                             .lineLimit(1)
-                        if !parts.isEmpty {
-                            Text(parts.joined(separator: " · "))
+                            .foregroundStyle(big.value < -0.004 ? Color(UIColor(hex: 0xF5A397)) : Color.white)
+                        if !big.note.isEmpty {
+                            Text(big.note)
                                 .font(.footnote)
                                 .foregroundStyle(.white.opacity(0.75))
                                 .monospacedDigit()
                         }
                     }
-                    Spacer(minLength: 8)
-                    Image(systemName: "info.circle")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Switches between left to spend, still to send, and money with no job")
+                Button {
+                    tableOpen = true
+                } label: {
+                    Image(systemName: "tablecells")
                         .font(.title3)
                         .foregroundStyle(Color.pfHeroMint)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel("Every item in a table")
             }
-            .buttonStyle(.plain)
-            .accessibilityHint("Shows every item in a table")
 
             heroDivider
-            HeroStatement(numbers: n)
+            HeroStatement(numbers: n, showBar: showSplit)
 
             heroDivider
             VStack(alignment: .leading, spacing: 8) {
@@ -288,6 +319,9 @@ struct DetailedMonthScreen: View {
             .accessibilityElement(children: .combine)
 
             heroDivider
+            forecast(month, n)
+
+            heroDivider
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 12) {
                 GridRow {
                     heroStat("Spent so far", Money.aed(n.spent))
@@ -304,6 +338,64 @@ struct DetailedMonthScreen: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .foregroundStyle(.white)
         .akFrame(FrameToken.container, Color.pfHero, force: true)
+    }
+
+    /// Where the month ends if everything planned happens.
+    @ViewBuilder
+    private func forecast(_ month: BudgetMonth, _ n: MonthNumbers) -> some View {
+        let isCurrent = month.startDate <= Date() && Date() < month.endDate
+        let toBuffer = (month.items ?? [])
+            .filter { !$0.isDone && ($0.systemRole == Roles.refillBuffer || $0.systemRole == Roles.purchase) }
+            .reduce(0) { $0 + $1.planned }
+        let bufferEnd = BufferLedger.balance(context) + toBuffer + max(n.noJob, 0)
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Where the month ends")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.pfHeroMint)
+            if let check = checks.first, isCurrent {
+                let safe = SafeToSpend.compute(month: month, latest: check, context: context)
+                forecastLine("Current account, all sent", safe.bankNow + safe.incomeExpected - safe.billsDue - safe.savingsDue)
+                if safe.budgetsLeft > 0.004 {
+                    forecastLine("of that, kept for limits", safe.budgetsLeft, indent: true)
+                }
+            } else if isCurrent {
+                Text("Check your balance to see what the current account ends with")
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+            forecastLine("Buffer at month end", bufferEnd)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func forecastLine(_ label: String, _ value: Double, indent: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(label).foregroundStyle(.white.opacity(0.75))
+            Spacer(minLength: 8)
+            Text("≈ " + Money.aed(value.rounded()))
+                .fontWeight(indent ? .regular : .semibold)
+                .foregroundStyle(value < -0.004 ? Color(UIColor(hex: 0xF5A397)) : (indent ? Color.white.opacity(0.75) : Color.white))
+                .monospacedDigit()
+        }
+        .font(.subheadline)
+        .padding(.leading, indent ? 14 : 0)
+    }
+
+    /// A pocket's spending against last month by the same day (nil when there's nothing to compare).
+    private func versusLast(_ item: MonthItem, _ month: BudgetMonth) -> Double? {
+        let now = Date()
+        guard month.startDate <= now, now < month.endDate, let id = item.planItemID,
+              let prev = months.first(where: { $0.startDate < month.startDate }),
+              let before = (prev.items ?? []).first(where: { $0.planItemID == id }),
+              before.logged > 0.004 else { return nil }
+        let cutoff = prev.startDate.addingTimeInterval(now.timeIntervalSince(month.startDate))
+        let then = (before.expenses ?? []).filter { $0.date < cutoff }.reduce(0) { $0 + $1.amount }
+        return item.logged - then
+    }
+
+    private func lastMonthName(_ month: BudgetMonth) -> String {
+        guard let prev = months.first(where: { $0.startDate < month.startDate }) else { return "last month" }
+        return Budget.title(for: prev).components(separatedBy: " ").first ?? "last month"
     }
 
     private var heroDivider: some View {
@@ -451,8 +543,7 @@ struct DetailedMonthScreen: View {
     private func incomeSection(_ month: BudgetMonth, _ n: MonthNumbers) -> some View {
         let incomes = month.sortedIncomes
         if !incomes.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                SectionHeader(title: "Income", trailing: "\(Money.aed(n.incomeReceived)) of \(Money.aed(n.income)) in")
+            FoldSection(id: "income", title: "Income", trailing: "\(Money.aed(n.incomeReceived)) of \(Money.aed(n.income)) in") {
                 VStack(spacing: 0) {
                     ForEach(incomes) { income in
                         IncomeArrivedRow(income: income)
@@ -481,8 +572,8 @@ struct DetailedMonthScreen: View {
             let planned = items.reduce(0) { $0 + $1.planned }
             let paid = done.reduce(0) { $0 + $1.spent }
             let leftToPay = toDo.reduce(0) { $0 + max($1.planned - $1.logged, 0) }
-            VStack(alignment: .leading, spacing: 8) {
-                SectionHeader(title: "Bills & transfers", trailing: "\(done.count) of \(items.count) done")
+            FoldSection(id: "bills", title: "Bills & transfers",
+                        trailing: "\(done.count) of \(items.count) · \(Money.aed(leftToPay)) left") {
                 VStack(spacing: 0) {
                     VStack(alignment: .leading, spacing: 12) {
                         DoneSegments(done: done.count, total: items.count)
@@ -499,18 +590,30 @@ struct DetailedMonthScreen: View {
                     }
                     if showDone && !done.isEmpty {
                         Divider()
-                        Text("Done · \(Money.aed(paid))")
-                            .font(.footnote.weight(.semibold))
+                        Button {
+                            withAnimation(.snappy) { doneOpen.toggle() }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.pfGood)
+                                Text("Done · \(done.count) · \(Money.aed(paid))")
+                                    .font(.subheadline.weight(.semibold))
+                                    .monospacedDigit()
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.down")
+                                    .font(.footnote.weight(.semibold))
+                                    .rotationEffect(.degrees(doneOpen ? 0 : -90))
+                            }
                             .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                            .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 16)
-                            .padding(.top, 10)
-                            .padding(.bottom, 2)
-                        ForEach(done) { item in
-                            sentRow(item)
-                            if item.uid != done.last?.uid {
+                            .frame(minHeight: 48)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint(doneOpen ? "Hides the done items" : "Shows the done items")
+                        if doneOpen {
+                            ForEach(done) { item in
                                 Divider().padding(.leading, 48)
+                                sentRow(item)
                             }
                         }
                     }
@@ -535,13 +638,14 @@ struct DetailedMonthScreen: View {
         if !pockets.isEmpty {
             let left = pockets.reduce(0) { $0 + max($1.pocketLeft, 0) }
             let cap = pockets.reduce(0) { $0 + $1.cap }
-            VStack(alignment: .leading, spacing: 10) {
-                SectionHeader(title: "Pockets", trailing: "\(Money.aed(left)) left of \(Money.aed(cap))")
+            FoldSection(id: "pockets", title: "Pockets", trailing: "\(Money.aed(left)) left of \(Money.aed(cap))", spacing: 10) {
                 ForEach(pockets) { item in
                     DetailedPocketCard(item: item, month: month,
                                        card: card(for: item),
                                        renewals: Subscriptions.isSubscriptionsName(item.name)
                                         ? Pockets.renewalsDue(in: month, subscriptions: subscriptions) : 0,
+                                       versusLast: versusLast(item, month),
+                                       lastName: lastMonthName(month),
                                        send: { markDone(item) },
                                        open: { openPocket = item })
                 }
@@ -560,8 +664,7 @@ struct DetailedMonthScreen: View {
     private func limitsSection(_ month: BudgetMonth, _ n: MonthNumbers) -> some View {
         let limits = Pockets.limits(in: month)
         if !limits.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                SectionHeader(title: "Limits", trailing: "\(Money.aed(n.limitsLeft)) left of \(Money.aed(n.limits))")
+            FoldSection(id: "limits", title: "Limits", trailing: "\(Money.aed(n.limitsLeft)) left of \(Money.aed(n.limits))") {
                 VStack(spacing: 0) {
                     ForEach(limits) { item in
                         NavigationLink {
@@ -586,11 +689,8 @@ struct DetailedMonthScreen: View {
         let items = month.sortedItems.filter {
             ($0.kind.role == .savings || $0.isSystem) && ($0.planned > 0.004 || $0.isDone)
         }
-        let planned = items.reduce(0) { $0 + $1.planned }
-        let moved = items.filter(\.isDone).reduce(0) { $0 + ($1.kind.isOneOff ? $1.spent : $1.planned) }
-        return VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(title: "Savings & buffer",
-                          trailing: items.isEmpty ? nil : "\(Money.aed(moved)) of \(Money.aed(planned)) moved")
+        return FoldSection(id: "savings", title: "Savings & buffer",
+                           trailing: "Buffer \(Money.aed(BufferLedger.balance(context)))") {
             if !items.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(items) { item in
@@ -617,9 +717,8 @@ struct DetailedMonthScreen: View {
     @ViewBuilder
     private var backOnTrackSection: some View {
         if let plan = plans.first(where: \.isActive) {
-            VStack(alignment: .leading, spacing: 8) {
-                SectionHeader(title: "Back on track",
-                              trailing: "Month \(Recovery.monthNumber(plan, context: context)) of \(plan.months)")
+            FoldSection(id: "back", title: "Back on track",
+                        trailing: "\(Money.aed(Recovery.remaining(plan, context: context))) to go · month \(Recovery.monthNumber(plan, context: context)) of \(plan.months)") {
                 NavigationLink {
                     PlanProgressView(plan: plan)
                 } label: {
@@ -649,9 +748,8 @@ struct DetailedMonthScreen: View {
         let waiting = open.filter { $0.waitUntil != nil }
         let saved = queue.reduce(0) { $0 + Wishes.saved($1, context: context) }
         let total = queue.reduce(0) { $0 + $1.price }
-        return VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(title: "Things to buy",
-                          trailing: queue.isEmpty ? nil : "\(Money.aed(saved)) saved of \(Money.aed(total))")
+        return FoldSection(id: "buy", title: "Things to buy",
+                           trailing: queue.isEmpty ? nil : "\(Money.aed(saved)) saved of \(Money.aed(total))") {
             Button {
                 buyListOpen = true
             } label: {
@@ -744,20 +842,61 @@ struct DetailedMonthScreen: View {
 /// Income, what's planned out, and what's left with no job.
 struct HeroStatement: View {
     let numbers: MonthNumbers
+    /// Shows where the income goes as one split bar; the dots beside each line are its key.
+    var showBar = true
+
+    private static let billsColor = Color(UIColor(hex: 0x8BA2C0))
+    private static let pocketsColor = Color(UIColor(hex: 0xA79EF0))
+    private static let limitsColor = Color(UIColor(hex: 0xE2A54B))
+    private static let savingsColor = Color(UIColor(hex: 0x5CC489))
+    private static let noJobColor = Color.white.opacity(0.4)
+
+    private struct Part: Identifiable {
+        let id: Int
+        let value: Double
+        let color: Color
+    }
+
+    private func bar(_ n: MonthNumbers) -> some View {
+        let parts = [
+            Part(id: 0, value: n.billsAndTransfers, color: Self.billsColor),
+            Part(id: 1, value: n.pockets, color: Self.pocketsColor),
+            Part(id: 2, value: n.limits, color: Self.limitsColor),
+            Part(id: 3, value: n.savings, color: Self.savingsColor),
+            Part(id: 4, value: max(n.noJob, 0), color: Self.noJobColor)
+        ].filter { $0.value > 0.004 }
+        let whole = max(parts.reduce(0) { $0 + $1.value }, 1)
+        return GeometryReader { geo in
+            let gaps = CGFloat(max(parts.count - 1, 0)) * 2
+            HStack(spacing: 2) {
+                ForEach(parts) { part in
+                    Rectangle()
+                        .fill(part.color)
+                        .frame(width: max((geo.size.width - gaps) * part.value / whole, 0))
+                }
+            }
+        }
+        .frame(height: 12)
+        .clipShape(Capsule())
+        .padding(.vertical, 2)
+        .accessibilityHidden(true)
+    }
 
     var body: some View {
         let n = numbers
         VStack(spacing: 6) {
             line("Income", Money.aed(n.income), strong: true,
                  note: n.incomeCount > 0 ? "\(n.incomeReceivedCount) of \(n.incomeCount) in" : nil)
-            if n.billsAndTransfers > 0.004 { line("Bills & transfers", "− \(Money.aed(n.billsAndTransfers))", indent: true) }
-            if n.pockets > 0.004 { line("Pockets", "− \(Money.aed(n.pockets))", indent: true) }
-            if n.limits > 0.004 { line("Limits", "− \(Money.aed(n.limits))", indent: true) }
-            if n.savings > 0.004 { line("Savings & set aside", "− \(Money.aed(n.savings))", indent: true) }
+            if showBar { bar(n) }
+            if n.billsAndTransfers > 0.004 { line("Bills & transfers", "− \(Money.aed(n.billsAndTransfers))", indent: true, dot: Self.billsColor) }
+            if n.pockets > 0.004 { line("Pockets", "− \(Money.aed(n.pockets))", indent: true, dot: Self.pocketsColor) }
+            if n.limits > 0.004 { line("Limits", "− \(Money.aed(n.limits))", indent: true, dot: Self.limitsColor) }
+            if n.savings > 0.004 { line("Savings & set aside", "− \(Money.aed(n.savings))", indent: true, dot: Self.savingsColor) }
             Rectangle().fill(Color.white.opacity(0.15)).frame(height: 1).padding(.vertical, 2)
             if n.noJob >= -0.004 {
                 line("No job yet", Money.aed(n.noJob), strong: true,
-                     note: n.noJob >= 0.5 ? "to the buffer at month end" : nil)
+                     note: n.noJob >= 0.5 ? "to the buffer at month end" : nil,
+                     dot: showBar && n.noJob >= 0.5 ? Self.noJobColor : nil)
             } else {
                 line("Planned more than income", Money.aed(n.noJob), strong: true, warn: true)
             }
@@ -766,8 +905,11 @@ struct HeroStatement: View {
     }
 
     private func line(_ label: String, _ value: String, strong: Bool = false, indent: Bool = false,
-                      note: String? = nil, warn: Bool = false) -> some View {
+                      note: String? = nil, warn: Bool = false, dot: Color? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if let dot, showBar {
+                RoundedRectangle(cornerRadius: 3).fill(dot).frame(width: 10, height: 10)
+            }
             Text(label)
                 .fontWeight(strong ? .semibold : .regular)
                 .foregroundStyle(strong ? Color.white : Color.white.opacity(0.75))
@@ -784,7 +926,53 @@ struct HeroStatement: View {
                 .monospacedDigit()
         }
         .font(.subheadline)
-        .padding(.leading, indent ? 14 : 0)
+        .padding(.leading, indent && !showBar ? 14 : 0)
+    }
+}
+
+/// A section that folds when its header is tapped. Its total stays in the header.
+struct FoldSection<Content: View>: View {
+    @AppStorage(Prefs.foldedKey) private var foldedRaw = ""
+    let id: String
+    let title: String
+    var trailing: String? = nil
+    var spacing: CGFloat = 8
+    @ViewBuilder var content: () -> Content
+
+    private var folded: Set<String> { Set(foldedRaw.split(separator: ",").map(String.init)) }
+
+    var body: some View {
+        let isOpen = !folded.contains(id)
+        VStack(alignment: .leading, spacing: spacing) {
+            Button {
+                var set = folded
+                if isOpen { set.insert(id) } else { set.remove(id) }
+                withAnimation(.snappy) { foldedRaw = set.sorted().joined(separator: ",") }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(title).font(.title3.weight(.bold))
+                    Image(systemName: "chevron.down")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(isOpen ? 0 : -90))
+                    Spacer(minLength: 8)
+                    if let trailing {
+                        Text(trailing)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                }
+                .padding(.horizontal, 4)
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(isOpen ? "Folds this section" : "Opens this section")
+            if isOpen { content() }
+        }
     }
 }
 
@@ -842,8 +1030,34 @@ struct DetailedPocketCard: View {
     let month: BudgetMonth
     var card: String = ""
     var renewals: Double = 0
+    /// Spending against last month by the same day.
+    var versusLast: Double? = nil
+    var lastName: String = "last month"
     let send: () -> Void
     let open: () -> Void
+
+    private struct Outlook {
+        let text: String
+        let warn: Bool
+    }
+
+    /// Where the pocket ends if spending carries on at this month's rate.
+    private func outlook(_ pace: Pockets.Pace) -> Outlook? {
+        let now = Date()
+        guard pace != .notSent, month.startDate <= now, now < month.endDate else { return nil }
+        guard item.logged > 0.004 else { return Outlook(text: "Nothing spent yet", warn: false) }
+        guard item.pocketLeft > 0.004 else { return nil }
+        let rate = item.logged / Double(Pockets.dayNumber(in: month))
+        let daysAfterToday = Double(max(Pockets.daysLeft(in: month) - 1, 0))
+        let end = item.pocketLeft - rate * daysAfterToday
+        if end >= 0 {
+            return Outlook(text: "At this pace you end with \(Money.aed(end.rounded()))", warn: false)
+        }
+        let days = Int((item.pocketLeft / rate).rounded(.down))
+        let date = Budget.calendar.date(byAdding: .day, value: days, to: now) ?? now
+        let day = Budget.calendar.component(.day, from: date)
+        return Outlook(text: "At this pace it runs out on the \(Ordinal.string(day))", warn: true)
+    }
 
     var body: some View {
         let style = PocketStyle.of(item.name)
@@ -884,16 +1098,30 @@ struct DetailedPocketCard: View {
             }
             Divider()
             HStack(spacing: 8) {
-                Text(note(pace))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .lineLimit(2)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(note(pace))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(2)
+                    if let outlook = outlook(pace) {
+                        Text(outlook.text)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(outlook.warn ? Color.pfWarn : Color.pfGood)
+                            .monospacedDigit()
+                    }
+                    if let versusLast, abs(versusLast) >= 0.5 {
+                        Text("\(Money.aed(abs(versusLast))) \(versusLast > 0 ? "more" : "less") than \(lastName) by today")
+                            .font(.footnote)
+                            .foregroundStyle(versusLast > 0 ? Color.pfWarn : Color.pfGood)
+                            .monospacedDigit()
+                    }
+                }
                 Spacer(minLength: 8)
                 if pace == .notSent {
                     PillButton(title: "Send", action: send)
                         .accessibilityLabel("Send \(item.name)")
-                } else {
+                } else if pace == .empty {
                     PaceChip(pace: pace)
                 }
             }
@@ -1131,79 +1359,6 @@ struct WishWaitingRow: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .accessibilityElement(children: .combine)
-    }
-}
-
-/// Where the month's income goes, as one bar split by kind.
-struct SplitCard: View {
-    let month: BudgetMonth
-    let numbers: MonthNumbers
-    let open: () -> Void
-
-    private struct Part: Identifiable {
-        let id: String
-        let value: Double
-        let color: Color
-    }
-
-    var body: some View {
-        let n = numbers
-        let parts = [
-            Part(id: "Bills", value: n.bills, color: .pfFixed),
-            Part(id: "Transfers", value: n.transfers, color: PocketStyle.gray.bar),
-            Part(id: "Pockets", value: n.pockets, color: PocketStyle.violet.bar),
-            Part(id: "Limits", value: n.limits, color: PocketStyle.amber.bar),
-            Part(id: "Savings", value: n.savings, color: .pfGood),
-            Part(id: "No job", value: max(n.noJob, 0), color: Color(.systemGray3))
-        ].filter { $0.value > 0.004 }
-        let whole = max(parts.reduce(0) { $0 + $1.value }, 1)
-        Button(action: open) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Where \(Budget.title(for: month).components(separatedBy: " ").first ?? "the")’s income goes")
-                        .font(.body.weight(.semibold))
-                    Spacer(minLength: 8)
-                    Text(Money.aed(n.income)).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
-                }
-                GeometryReader { geo in
-                    let gaps = CGFloat(max(parts.count - 1, 0)) * 2
-                    HStack(spacing: 2) {
-                        ForEach(parts) { part in
-                            Rectangle()
-                                .fill(part.color)
-                                .frame(width: max((geo.size.width - gaps) * part.value / whole, 0))
-                        }
-                    }
-                }
-                .frame(height: 14)
-                .clipShape(Capsule())
-                .accessibilityHidden(true)
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible())], alignment: .leading, spacing: 6) {
-                    ForEach(parts) { part in
-                        HStack(spacing: 8) {
-                            RoundedRectangle(cornerRadius: 3).fill(part.color).frame(width: 10, height: 10)
-                            Text(part.id).lineLimit(1)
-                            Spacer(minLength: 4)
-                            Text(Money.aed(part.value)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-                        }
-                        .font(.footnote)
-                        .accessibilityElement(children: .combine)
-                    }
-                }
-                if n.noJob < -0.5 {
-                    Text("Planned \(Money.aed(-n.noJob)) more than the income.")
-                        .font(.footnote)
-                        .foregroundStyle(Color.pfBad)
-                }
-                Text("See every item in one table")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.pfAccent)
-            }
-            .padding(16)
-            .card()
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 }
 

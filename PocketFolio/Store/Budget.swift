@@ -19,6 +19,11 @@ enum Prefs {
     static let monthStyleKey = "monthStyle"
     static let showDoneKey = "monthShowDone"
     static let showSplitKey = "monthShowSplit"
+    /// Sections folded on the detailed Month screen (ids, comma separated).
+    static let foldedKey = "monthFolded"
+    static let doneOpenKey = "monthDoneOpen"
+    /// The big number on the detailed Month screen: 0 left to spend, 1 still to send, 2 no job yet.
+    static let bigNumberKey = "monthBigNumber"
 
     /// The day each budget month starts on (1–28).
     static var startDay: Int {
