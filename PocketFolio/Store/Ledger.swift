@@ -239,8 +239,7 @@ enum Ledger {
                 BufferLedger.entries(context).first { $0.uid == id }?.amount -= delta
             }
             if let id = move.slipUID, let slip = Recovery.slips(context).first(where: { $0.uid == id }) {
-                slip.amount += delta
-                steps.append(.addToSlip(id, -delta))
+                steps += changeSlip(slip, to: slip.amount + delta, context: context)
             }
         }
         move.amount = amount
@@ -258,8 +257,7 @@ enum Ledger {
             context.delete(entry)
         }
         if let id = move.slipUID, let slip = Recovery.slips(context).first(where: { $0.uid == id }) {
-            steps.append(.restoreSlip(SlipSnapshot(slip)))
-            context.delete(slip)
+            steps += removeSlip(slip, context: context)
         }
         if let to = monthItem(move.toItemUID, context: context) {
             to.extraIn -= move.amount
@@ -281,9 +279,80 @@ enum Ledger {
         return steps
     }
 
+    // MARK: Off-plan notes that follow the buffer
+
+    /// The off-plan note a buffer entry made. Older entries weren't linked, so they're matched
+    /// by amount and time (they were saved together).
+    static func linkedSlip(_ entry: BufferEntry, context: ModelContext) -> Slip? {
+        let slips = Recovery.slips(context)
+        if let id = entry.slipUID { return slips.first { $0.uid == id } }
+        guard entry.amount < 0 else { return nil }
+        let linkedElsewhere = Set(BufferLedger.entries(context).compactMap(\.slipUID))
+            .union(moves(context).compactMap(\.slipUID))
+        return slips.first {
+            $0.sourceRaw == "buffer" && !linkedElsewhere.contains($0.uid)
+                && abs($0.amount + entry.amount) < 0.01 && abs($0.date.timeIntervalSince(entry.date)) < 120
+        }
+    }
+
+    /// The thing to buy a buffer entry paid for.
+    static func linkedWish(_ entry: BufferEntry, context: ModelContext) -> WishItem? {
+        let wishes = Wishes.all(context)
+        if let id = entry.wishUID { return wishes.first { $0.uid == id } }
+        guard entry.kindRaw == "purchase" || entry.kindRaw == "bought" else { return nil }
+        return wishes.first {
+            entry.note == "Bought \($0.name)" && abs(($0.boughtAt ?? .distantPast).timeIntervalSince(entry.date)) < 120
+        }
+    }
+
+    /// Changes an off-plan amount; a plan covering it changes by the same.
+    static func changeSlip(_ slip: Slip, to amount: Double, context: ModelContext) -> [UndoStep] {
+        let delta = amount - slip.amount
+        guard abs(delta) > 0.004 else { return [] }
+        var steps: [UndoStep] = [.addToSlip(slip.uid, -delta)]
+        slip.amount = amount
+        if let id = slip.planUID, let plan = Recovery.plans(context).first(where: { $0.uid == id }) {
+            plan.total = max(plan.total + delta, 0)
+            steps.append(.addToPlanTotal(id, -delta))
+            steps += stopIfCovered(plan, context: context)
+        }
+        return steps
+    }
+
+    /// Removes an off-plan note: it no longer counts toward "to win back", and a plan covering it shrinks.
+    static func removeSlip(_ slip: Slip, context: ModelContext) -> [UndoStep] {
+        var steps: [UndoStep] = [.restoreSlip(SlipSnapshot(slip))]
+        if let id = slip.planUID, let plan = Recovery.plans(context).first(where: { $0.uid == id }) {
+            plan.total = max(plan.total - slip.amount, 0)
+            steps.append(.addToPlanTotal(id, slip.amount))
+            steps += stopIfCovered(plan, context: context)
+        }
+        context.delete(slip)
+        return steps
+    }
+
+    /// A plan with nothing left to win back stops (pockets go back to normal), without a celebration.
+    private static func stopIfCovered(_ plan: RecoveryPlan, context: ModelContext) -> [UndoStep] {
+        guard plan.isActive, Recovery.remaining(plan, context: context) <= 0.5 else { return [] }
+        Recovery.stop(plan, context: context)
+        plan.finishedAt = Date()
+        plan.celebrated = true
+        return [.setPlanActive(plan.uid, true)]
+    }
+
     static func editBufferEntry(_ entry: BufferEntry, amount: Double, note: String, date: Date,
                                 context: ModelContext) -> [UndoStep] {
-        let steps: [UndoStep] = [.restoreBufferEntry(BufferSnapshot(entry))]
+        var steps: [UndoStep] = [.restoreBufferEntry(BufferSnapshot(entry)), .setBufferLinks(entry.uid, entry.slipUID, entry.wishUID)]
+        if let slip = linkedSlip(entry, context: context) {
+            entry.slipUID = slip.uid
+            // Money out of the buffer is what there is to win back.
+            if amount < 0 {
+                steps += changeSlip(slip, to: -amount, context: context)
+            } else {
+                steps += removeSlip(slip, context: context)
+                entry.slipUID = nil
+            }
+        }
         entry.amount = amount
         entry.note = note
         entry.date = date
@@ -292,13 +361,30 @@ enum Ledger {
     }
 
     static func deleteBufferEntry(_ entry: BufferEntry, context: ModelContext) -> [UndoStep] {
-        let steps: [UndoStep] = [.restoreBufferEntry(BufferSnapshot(entry))]
+        var steps: [UndoStep] = []
+        // Taking back a purchase (or money taken out) also takes back what there was to win back.
+        if let slip = linkedSlip(entry, context: context) {
+            steps += removeSlip(slip, context: context)
+        }
+        if let wish = linkedWish(entry, context: context) {
+            if entry.kindRaw == "bought" {
+                // Bought with money saved up: it goes back on the list, with its money still set aside.
+                steps.append(.setWishBought(wish.uid, wish.boughtAt))
+                wish.boughtAt = nil
+            } else {
+                // Bought straight from the buffer: it's gone.
+                steps.append(.setWishDropped(wish.uid, wish.droppedAt))
+                wish.droppedAt = Date()
+            }
+        }
         // A month-end leftover that's deleted no longer has anywhere to carry changes to.
         for month in Budget.allMonths(context) {
             for item in month.items ?? [] where item.sweepEntryUID == entry.uid {
                 item.sweepEntryUID = nil
             }
         }
+        steps.append(.restoreBufferEntry(BufferSnapshot(entry)))
+        steps.append(.setBufferLinks(entry.uid, entry.slipUID, entry.wishUID))
         context.delete(entry)
         try? context.save()
         return steps

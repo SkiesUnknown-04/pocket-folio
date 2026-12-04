@@ -66,14 +66,15 @@ struct SlipSheet: View {
             ? (source == "savings" ? "Taken from savings" : source == "current" ? "Extra from the current account" : "Taken from the buffer")
             : text
         var steps: [UndoStep] = []
-        if source == "buffer" {
-            let entry = BufferEntry(amount: -amount, note: label, kind: "cover")
-            context.insert(entry)
-            steps.append(.deleteBufferEntry(entry.uid))
-        }
         let slip = Slip(amount: amount, source: source, note: label)
         context.insert(slip)
         steps.append(.deleteSlip(slip.uid))
+        if source == "buffer" {
+            let entry = BufferEntry(amount: -amount, note: label, kind: "cover")
+            entry.slipUID = slip.uid
+            context.insert(entry)
+            steps.append(.deleteBufferEntry(entry.uid))
+        }
         try? context.save()
         History.record("\(label): \(Money.aed(amount))", icon: "exclamationmark.bubble", steps: steps, context: context)
         dismiss()
@@ -177,8 +178,19 @@ struct BackPlanView: View {
                         }
                         Spacer(minLength: 8)
                         Text(Money.aed(slip.amount)).monospacedDigit()
+                        Button {
+                            withAnimation(.snappy) { remove(slip) }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(.tertiary)
+                                .frame(width: 36, height: 44)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove \(slip.note.isEmpty ? "this" : slip.note) from what to win back")
                     }
-                    .padding(.horizontal, 14)
+                    .padding(.leading, 14)
+                    .padding(.trailing, 6)
                     .frame(minHeight: 60)
                     Divider().padding(.leading, 62)
                 }
@@ -381,6 +393,16 @@ struct BackPlanView: View {
         History.record("Started a \(months)-month back-on-track plan", icon: "arrow.uturn.backward",
                        steps: steps, context: context)
         dismiss()
+    }
+
+    /// Not something to win back after all (a mistake, or it was undone elsewhere).
+    private func remove(_ slip: Slip) {
+        let label = slip.note.isEmpty ? "off plan" : slip.note
+        let steps = Ledger.removeSlip(slip, context: context)
+        try? context.save()
+        History.record("Removed “\(label)” from what to win back",
+                       icon: "xmark", steps: steps, context: context)
+        if openSlips.isEmpty && carried < 0.5 { dismiss() }
     }
 
     private func letItGo() {

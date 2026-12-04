@@ -147,6 +147,8 @@ enum UndoStep: Codable {
     case restoreSlip(SlipSnapshot)
     case restoreMove(MoveSnapshot)
     case deleteMove(UUID)
+    case addToPlanTotal(UUID, Double)
+    case setBufferLinks(UUID, UUID?, UUID?)
 }
 
 /// What was done, newest first, each with a way to undo it.
@@ -242,7 +244,8 @@ enum History {
         case let .deleteBufferEntry(id):
             if let e = all(BufferEntry.self, context).first(where: { $0.uid == id }) { context.delete(e) }
         case let .deleteSlip(id):
-            if let s = all(Slip.self, context).first(where: { $0.uid == id }) { context.delete(s) }
+            // A plan covering it shrinks too.
+            if let s = all(Slip.self, context).first(where: { $0.uid == id }) { _ = Ledger.removeSlip(s, context: context) }
         case let .deleteExpense(id):
             if let e = all(Expense.self, context).first(where: { $0.uid == id }) { context.delete(e) }
         case let .deleteWish(id):
@@ -390,6 +393,13 @@ enum History {
             move.slipUID = snapshot.slipUID
         case let .deleteMove(id):
             if let m = all(Move.self, context).first(where: { $0.uid == id }) { context.delete(m) }
+        case let .addToPlanTotal(id, amount):
+            if let p = all(RecoveryPlan.self, context).first(where: { $0.uid == id }) { p.total += amount }
+        case let .setBufferLinks(id, slip, wish):
+            if let e = all(BufferEntry.self, context).first(where: { $0.uid == id }) {
+                e.slipUID = slip
+                e.wishUID = wish
+            }
         }
     }
 

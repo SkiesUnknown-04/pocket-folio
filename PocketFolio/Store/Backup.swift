@@ -93,6 +93,8 @@ enum Backup {
         var note: String
         var kind: String
         var id: UUID?
+        var slipUID: UUID?
+        var wishUID: UUID?
     }
 
     struct MoveLine: Codable {
@@ -213,7 +215,8 @@ enum Backup {
             Check(date: $0.date, account: $0.accountBalance, cardOwed: $0.cardOwed, baseline: $0.isBaseline, gap: $0.gap)
         }
         let buffer = BufferLedger.entries(context).map {
-            BufferLine(date: $0.date, amount: $0.amount, note: $0.note, kind: $0.kindRaw, id: $0.uid)
+            BufferLine(date: $0.date, amount: $0.amount, note: $0.note, kind: $0.kindRaw, id: $0.uid,
+                       slipUID: $0.slipUID, wishUID: $0.wishUID)
         }
         let moves = Ledger.moves(context).map {
             MoveLine(id: $0.uid, date: $0.date, amount: $0.amount, note: $0.note, source: $0.source,
@@ -347,6 +350,8 @@ enum Backup {
         for b in file.buffer ?? [] {
             let entry = BufferEntry(amount: b.amount, note: b.note, kind: b.kind, date: b.date)
             if let id = b.id { entry.uid = id }
+            entry.slipUID = b.slipUID
+            entry.wishUID = b.wishUID
             context.insert(entry)
         }
         for m in file.moves ?? [] {

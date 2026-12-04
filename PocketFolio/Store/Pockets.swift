@@ -305,6 +305,7 @@ enum Sweep {
                 if row.amount < 0 {
                     let slip = Slip(amount: -row.amount, source: "buffer", note: "\(row.item.name) went over in \(name)")
                     context.insert(slip)
+                    entry.slipUID = slip.uid
                     undo.append(.deleteSlip(slip.uid))
                 }
             } else if let nextItem = nextMonth.sortedItems.first(where: { $0.planItemID == row.item.planItemID && $0.kind.isPocket }) {
@@ -325,6 +326,7 @@ enum Sweep {
                 if extra < 0 {
                     let slip = Slip(amount: -extra, source: "buffer", note: "\(name) came up short")
                     context.insert(slip)
+                    entry.slipUID = slip.uid
                     undo.append(.deleteSlip(slip.uid))
                 }
             } else {
@@ -674,6 +676,7 @@ enum Wishes {
         var entryID: UUID?
         if amount > 0.004 {
             let entry = BufferEntry(amount: -amount, note: "Bought \(wish.name)", kind: "bought")
+            entry.wishUID = wish.uid
             context.insert(entry)
             entryID = entry.uid
         }
@@ -692,6 +695,8 @@ enum Wishes {
     static func buyNowFromBuffer(_ wish: WishItem, context: ModelContext) -> (entry: UUID, slip: UUID) {
         let entry = BufferEntry(amount: -wish.price, note: "Bought \(wish.name)", kind: "purchase")
         let slip = Slip(amount: wish.price, source: "buffer", note: "Bought \(wish.name)")
+        entry.slipUID = slip.uid
+        entry.wishUID = wish.uid
         context.insert(entry)
         context.insert(slip)
         wish.boughtAt = Date()

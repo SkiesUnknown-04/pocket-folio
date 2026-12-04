@@ -490,6 +490,10 @@ final class BufferEntry {
     var note: String = ""
     /// "start", "adjust", "sweep", "cover", "purchase", "bought"
     var kindRaw: String = "adjust"
+    /// The off-plan note it made (money taken out that's meant to be won back).
+    var slipUID: UUID?
+    /// The thing to buy it paid for.
+    var wishUID: UUID?
 
     init(amount: Double, note: String, kind: String, date: Date = Date()) {
         self.uid = UUID()

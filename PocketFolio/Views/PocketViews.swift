@@ -378,6 +378,7 @@ struct TopUpSheet: View {
             item.extraIn += amount
             let entry = BufferEntry(amount: -amount, note: "Topped up \(item.name)", kind: "cover")
             let slip = Slip(amount: amount, source: "buffer", note: "Topped up \(item.name)")
+            entry.slipUID = slip.uid
             context.insert(entry)
             context.insert(slip)
             move.bufferEntryUID = entry.uid
