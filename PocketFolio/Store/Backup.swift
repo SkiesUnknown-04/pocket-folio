@@ -39,6 +39,8 @@ enum Backup {
         var systemRole: String?
         var linkUID: UUID?
         var planCut: Double?
+        var swept: String?
+        var sweepEntryUID: UUID?
     }
 
     struct Income: Codable {
@@ -90,6 +92,19 @@ enum Backup {
         var amount: Double
         var note: String
         var kind: String
+        var id: UUID?
+    }
+
+    struct MoveLine: Codable {
+        var id: UUID
+        var date: Date
+        var amount: Double
+        var note: String
+        var source: String
+        var toItemUID: UUID?
+        var fromItemUID: UUID?
+        var bufferEntryUID: UUID?
+        var slipUID: UUID?
     }
 
     struct SlipLine: Codable {
@@ -148,6 +163,7 @@ enum Backup {
         var plans: [PlanLine]?
         var wishes: [Wish]?
         var monthStartDay: Int?
+        var moves: [MoveLine]?
     }
 
     static func payment(_ e: Expense) -> Payment {
@@ -162,7 +178,8 @@ enum Backup {
             Item(name: p.name, group: p.groupRaw, kind: p.kindRaw, amount: p.amount, done: nil, payments: nil,
                  id: p.uid, planItemID: nil, order: p.order, paidAt: nil,
                  refill: p.refillRaw, leftover: p.leftoverRaw, cardMatch: p.cardMatch, payFrom: p.payFrom,
-                 carriedIn: nil, extraIn: nil, extraFromCurrent: nil, systemRole: nil, linkUID: nil, planCut: nil)
+                 carriedIn: nil, extraIn: nil, extraFromCurrent: nil, systemRole: nil, linkUID: nil, planCut: nil,
+                 swept: nil, sweepEntryUID: nil)
         }
         let incomes = Budget.incomeSources(context).map {
             Income(name: $0.name, amount: $0.amount, day: $0.expectedDay, received: nil, receivedAt: nil, order: $0.order)
@@ -175,7 +192,8 @@ enum Backup {
                            id: i.uid, planItemID: i.planItemID, order: i.order, paidAt: i.paidAt,
                            refill: nil, leftover: nil, cardMatch: nil, payFrom: i.payFrom,
                            carriedIn: i.carriedIn, extraIn: i.extraIn, extraFromCurrent: i.extraFromCurrent,
-                           systemRole: i.systemRole, linkUID: i.linkUID, planCut: i.planCut)
+                           systemRole: i.systemRole, linkUID: i.linkUID, planCut: i.planCut,
+                           swept: i.sweptRaw, sweepEntryUID: i.sweepEntryUID)
                   },
                   incomes: m.sortedIncomes.map {
                       Income(name: $0.name, amount: $0.amount, day: $0.expectedDay, received: $0.received,
@@ -195,7 +213,12 @@ enum Backup {
             Check(date: $0.date, account: $0.accountBalance, cardOwed: $0.cardOwed, baseline: $0.isBaseline, gap: $0.gap)
         }
         let buffer = BufferLedger.entries(context).map {
-            BufferLine(date: $0.date, amount: $0.amount, note: $0.note, kind: $0.kindRaw)
+            BufferLine(date: $0.date, amount: $0.amount, note: $0.note, kind: $0.kindRaw, id: $0.uid)
+        }
+        let moves = Ledger.moves(context).map {
+            MoveLine(id: $0.uid, date: $0.date, amount: $0.amount, note: $0.note, source: $0.source,
+                     toItemUID: $0.toItemUID, fromItemUID: $0.fromItemUID,
+                     bufferEntryUID: $0.bufferEntryUID, slipUID: $0.slipUID)
         }
         let slips = Recovery.slips(context).map {
             SlipLine(id: $0.uid, date: $0.date, amount: $0.amount, note: $0.note, source: $0.sourceRaw,
@@ -215,7 +238,7 @@ enum Backup {
         let file = File(app: "Pocket Folio", version: 2, exportedAt: Date(), plan: plan, incomes: incomes,
                         months: months, unsortedPayments: all.filter { $0.item == nil }.map(payment),
                         subscriptions: subs, rules: rules, checks: checks, buffer: buffer, slips: slips,
-                        plans: plans, wishes: wishes, monthStartDay: Prefs.startDay)
+                        plans: plans, wishes: wishes, monthStartDay: Prefs.startDay, moves: moves)
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -280,6 +303,8 @@ enum Backup {
                 item.systemRole = i.systemRole ?? ""
                 item.linkUID = i.linkUID
                 item.planCut = i.planCut ?? 0
+                item.sweptRaw = i.swept ?? ""
+                item.sweepEntryUID = i.sweepEntryUID
                 context.insert(item)
                 item.month = month
                 for p in i.payments ?? [] {
@@ -320,7 +345,18 @@ enum Backup {
             context.insert(check)
         }
         for b in file.buffer ?? [] {
-            context.insert(BufferEntry(amount: b.amount, note: b.note, kind: b.kind, date: b.date))
+            let entry = BufferEntry(amount: b.amount, note: b.note, kind: b.kind, date: b.date)
+            if let id = b.id { entry.uid = id }
+            context.insert(entry)
+        }
+        for m in file.moves ?? [] {
+            let move = Move(amount: m.amount, source: m.source, note: m.note, date: m.date)
+            move.uid = m.id
+            move.toItemUID = m.toItemUID
+            move.fromItemUID = m.fromItemUID
+            move.bufferEntryUID = m.bufferEntryUID
+            move.slipUID = m.slipUID
+            context.insert(move)
         }
         for s in file.slips ?? [] {
             let slip = Slip(amount: s.amount, source: s.source, note: s.note, date: s.date)
@@ -384,6 +420,8 @@ enum Backup {
         for s in try context.fetch(FetchDescriptor<Slip>()) { context.delete(s) }
         for p in try context.fetch(FetchDescriptor<RecoveryPlan>()) { context.delete(p) }
         for w in try context.fetch(FetchDescriptor<WishItem>()) { context.delete(w) }
+        for m in try context.fetch(FetchDescriptor<Move>()) { context.delete(m) }
+        for a in try context.fetch(FetchDescriptor<ActivityEntry>()) { context.delete(a) }
         try context.save()
     }
 }

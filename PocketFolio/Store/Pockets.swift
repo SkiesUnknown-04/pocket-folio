@@ -290,10 +290,17 @@ enum Sweep {
         let name = Budget.shortTitle(for: month)
         let plan = Budget.planItems(context)
         var undo: [UndoStep] = [.setMonthClosed(month.uid, false)]
+        // Pockets with nothing to move carry on into next month (so later fixes flow there).
+        for item in Pockets.items(in: month) {
+            item.sweptRaw = "keep"
+            item.sweepEntryUID = nil
+        }
         for row in rows {
+            row.item.sweptRaw = row.toBuffer ? "buffer" : "keep"
             if row.toBuffer {
                 let entry = BufferEntry(amount: row.amount, note: "Left in \(row.item.name), \(name)", kind: "sweep")
                 context.insert(entry)
+                row.item.sweepEntryUID = entry.uid
                 undo.append(.deleteBufferEntry(entry.uid))
                 if row.amount < 0 {
                     let slip = Slip(amount: -row.amount, source: "buffer", note: "\(row.item.name) went over in \(name)")

@@ -6,9 +6,13 @@ struct PocketDetailView: View {
     @Environment(\.modelContext) private var context
     @Bindable var item: MonthItem
     @Query(sort: \PlanItem.order) private var plan: [PlanItem]
+    @Query private var moves: [Move]
+    @Query private var bufferEntries: [BufferEntry]
     @State private var draft: ExpenseDraft?
     @State private var updating = false
     @State private var toppingUp = false
+    @State private var editing: Ledger.Line?
+    @State private var paying: Expense?
 
     private var planItem: PlanItem? { plan.first { $0.uid == item.planItemID } }
 
@@ -65,26 +69,25 @@ struct PocketDetailView: View {
                 }
             }
 
-            Section("This month") {
-                let payments = item.sortedExpenses
-                if payments.isEmpty {
-                    Text("Nothing logged yet.").foregroundStyle(.secondary)
-                } else {
-                    ForEach(payments) { expense in
-                        Button {
-                            draft = ExpenseDraft(existing: expense)
-                        } label: {
-                            PaymentRow(expense: expense)
-                        }
-                        .buttonStyle(.plain)
+            if let planItemID = item.planItemID {
+                let lines = Ledger.pocketHistory(planItemID: planItemID, context: context)
+                    .first { $0.id == item.month?.uid }?.lines ?? []
+                Section {
+                    if lines.isEmpty {
+                        Text("Nothing yet this month.").foregroundStyle(.secondary)
                     }
-                    .onDelete { offsets in
-                        for index in offsets {
-                            History.deletedPayment(payments[index], context: context)
-                            context.delete(payments[index])
-                        }
-                        try? context.save()
+                    ForEach(lines.prefix(10)) { line in
+                        LedgerLineButton(line: line, accountName: item.name, editing: $editing, paying: $paying)
                     }
+                    NavigationLink {
+                        PocketHistoryView(planItemID: planItemID, name: item.name)
+                    } label: {
+                        Label("All months", systemImage: "clock.arrow.circlepath")
+                    }
+                } header: {
+                    Text("History")
+                } footer: {
+                    Text("Tap a line to adjust it, or swipe it to remove it. The balance updates, and you can always undo.")
                 }
             }
         }
@@ -100,6 +103,14 @@ struct PocketDetailView: View {
         }
         .sheet(isPresented: $toppingUp) {
             TopUpSheet(item: item)
+        }
+        .sheet(item: $editing) { line in
+            LineEditSheet(line: line, accountName: item.name)
+        }
+        .sheet(item: $paying) { expense in
+            if let month = expense.item?.month {
+                AddExpenseView(month: month, existing: expense)
+            }
         }
     }
 
@@ -360,6 +371,8 @@ struct TopUpSheet: View {
         guard amount > 0 else { return }
         var steps: [UndoStep] = [.addToItem(item.uid, "extraIn", -amount)]
         var from = "the buffer"
+        let move = Move(amount: amount, source: source.rawValue)
+        move.toItemUID = item.uid
         switch source {
         case .buffer:
             item.extraIn += amount
@@ -367,11 +380,14 @@ struct TopUpSheet: View {
             let slip = Slip(amount: amount, source: "buffer", note: "Topped up \(item.name)")
             context.insert(entry)
             context.insert(slip)
+            move.bufferEntryUID = entry.uid
+            move.slipUID = slip.uid
             steps += [.deleteBufferEntry(entry.uid), .deleteSlip(slip.uid)]
         case .pocket:
             guard let other = others.first(where: { $0.uid == fromPocket }) ?? others.first else { return }
             other.extraIn -= amount
             item.extraIn += amount
+            move.fromItemUID = other.uid
             steps.append(.addToItem(other.uid, "extraIn", amount))
             from = other.name
         case .current:
@@ -379,9 +395,12 @@ struct TopUpSheet: View {
             item.extraFromCurrent += amount
             let slip = Slip(amount: amount, source: "current", note: "Extra for \(item.name)")
             context.insert(slip)
+            move.slipUID = slip.uid
             steps += [.addToItem(item.uid, "extraFromCurrent", -amount), .deleteSlip(slip.uid)]
             from = "the current account"
         }
+        context.insert(move)
+        steps.append(.deleteMove(move.uid))
         try? context.save()
         History.record("Topped up \(item.name) with \(Money.aed(amount)) from \(from)", icon: "arrow.up.circle",
                        steps: steps, context: context)
@@ -395,21 +414,17 @@ struct BufferView: View {
     @Query(sort: \BufferEntry.date, order: .reverse) private var entries: [BufferEntry]
     @Query private var months: [BudgetMonth]
     @Query private var wishes: [WishItem]
+    @Query private var moves: [Move]
     @State private var setting = false
     @State private var takingOut = false
-
-    private struct Line: Identifiable {
-        let id: UUID
-        let date: Date
-        let title: String
-        let amount: Double
-    }
+    @State private var editing: Ledger.Line?
+    @State private var paying: Expense?
 
     var body: some View {
         let balance = BufferLedger.balance(context)
         let setAside = BufferLedger.setAside(context)
         let covered = BufferLedger.monthsCovered(context)
-        let lines = history()
+        let lines = Ledger.bufferHistory(context)
         List {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
@@ -442,24 +457,17 @@ struct BufferView: View {
             } footer: {
                 Text("Month-end leftovers, back-on-track refills and money set aside for things to buy all land here.")
             }
-            Section("History") {
+            Section {
                 if lines.isEmpty {
                     Text("Nothing yet.").foregroundStyle(.secondary)
                 }
                 ForEach(lines) { line in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(line.title).lineLimit(1)
-                            Text(line.date.formatted(date: .abbreviated, time: .omitted))
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Text((line.amount >= 0 ? "+ " : "− ") + Money.aed(abs(line.amount)))
-                            .monospacedDigit()
-                            .foregroundStyle(line.amount >= 0 ? Color.pfGood : Color.primary)
-                    }
+                    LedgerLineButton(line: line, accountName: "the buffer", editing: $editing, paying: $paying)
                 }
+            } header: {
+                Text("History")
+            } footer: {
+                Text("Tap a line to adjust it, or swipe it to remove it. The balance updates, and you can always undo.")
             }
         }
         .navigationTitle("Buffer")
@@ -470,20 +478,14 @@ struct BufferView: View {
         .sheet(isPresented: $takingOut) {
             SlipSheet(presetSource: "buffer")
         }
-    }
-
-    private func history() -> [Line] {
-        var lines: [Line] = []
-        for entry in entries {
-            lines.append(Line(id: entry.uid, date: entry.date,
-                              title: entry.note.isEmpty ? "Buffer" : entry.note, amount: entry.amount))
+        .sheet(item: $editing) { line in
+            LineEditSheet(line: line, accountName: "the buffer")
         }
-        for item in BufferLedger.sentItems(context) {
-            let title = item.systemRole == Roles.purchase ? "Set aside for \(item.name)" : "Back-on-track refill"
-            let date = item.paidAt ?? item.month?.startDate ?? Date()
-            lines.append(Line(id: item.uid, date: date, title: title, amount: item.planned))
+        .sheet(item: $paying) { expense in
+            if let month = expense.item?.month {
+                AddExpenseView(month: month, existing: expense)
+            }
         }
-        return lines.sorted { $0.date > $1.date }
     }
 }
 

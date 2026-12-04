@@ -245,6 +245,10 @@ final class MonthItem {
     var linkUID: UUID?
     /// How much a back-on-track plan lowered it this month.
     var planCut: Double = 0
+    /// Pockets: where the leftover went when the month closed, "keep" or "buffer".
+    var sweptRaw: String = ""
+    /// Pockets: the buffer entry the leftover went into.
+    var sweepEntryUID: UUID?
 
     @Relationship(deleteRule: .cascade, inverse: \Expense.item)
     var expenses: [Expense]? = []
@@ -545,6 +549,31 @@ final class RecoveryPlan {
         self.createdAt = Date()
         self.total = total
         self.months = months
+    }
+}
+
+/// Money moved into a pocket during the month: from the buffer, another pocket or the current account.
+@Model
+final class Move {
+    var uid: UUID = UUID()
+    var date: Date = Date()
+    var amount: Double = 0
+    var note: String = ""
+    /// "buffer", "pocket" or "current"
+    var source: String = "buffer"
+    /// The pocket (month item) that got the money.
+    var toItemUID: UUID?
+    /// The pocket (month item) that gave it, when it came from another pocket.
+    var fromItemUID: UUID?
+    var bufferEntryUID: UUID?
+    var slipUID: UUID?
+
+    init(amount: Double, source: String, note: String = "", date: Date = Date()) {
+        self.uid = UUID()
+        self.amount = amount
+        self.source = source
+        self.note = note
+        self.date = date
     }
 }
 

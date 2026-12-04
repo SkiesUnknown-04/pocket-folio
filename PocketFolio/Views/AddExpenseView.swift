@@ -176,6 +176,10 @@ struct AddExpenseView: View {
         if let existing {
             expense = existing
             steps.append(.restoreExpense(ExpenseSnapshot(existing)))
+            // A pocket in a closed month passes the change on to later months or the buffer.
+            if let oldItem = existing.item {
+                steps += Ledger.propagate(oldItem, delta: existing.amount, context: context)
+            }
         } else {
             expense = Expense(amount: value, merchant: trimmedMerchant, date: date)
             context.insert(expense)
@@ -196,6 +200,9 @@ struct AddExpenseView: View {
         if let item = selectedItem, item.kind.isOneOff { Bills.markPaid(item, on: date) }
         if remember, let item = selectedItem, !trimmedMerchant.isEmpty {
             Budget.remember(merchant: trimmedMerchant, item: item, context: context)
+        }
+        if let newItem = expense.item {
+            steps += Ledger.propagate(newItem, delta: -expense.amount, context: context)
         }
         try? context.save()
         History.record(title, icon: "creditcard", steps: steps, context: context)

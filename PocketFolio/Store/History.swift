@@ -50,6 +50,69 @@ struct PlanSnapshot: Codable {
     }
 }
 
+/// A buffer entry exactly as it was.
+struct BufferSnapshot: Codable {
+    var uid: UUID
+    var date: Date
+    var amount: Double
+    var note: String
+    var kind: String
+
+    init(_ e: BufferEntry) {
+        uid = e.uid
+        date = e.date
+        amount = e.amount
+        note = e.note
+        kind = e.kindRaw
+    }
+}
+
+/// An off-plan note exactly as it was.
+struct SlipSnapshot: Codable {
+    var uid: UUID
+    var date: Date
+    var amount: Double
+    var note: String
+    var source: String
+    var planUID: UUID?
+    var dismissed: Bool
+
+    init(_ s: Slip) {
+        uid = s.uid
+        date = s.date
+        amount = s.amount
+        note = s.note
+        source = s.sourceRaw
+        planUID = s.planUID
+        dismissed = s.isDismissed
+    }
+}
+
+/// A top-up exactly as it was.
+struct MoveSnapshot: Codable {
+    var uid: UUID
+    var date: Date
+    var amount: Double
+    var note: String
+    var source: String
+    var toItemUID: UUID?
+    var fromItemUID: UUID?
+    var bufferEntryUID: UUID?
+    var slipUID: UUID?
+
+    init(_ m: Move) {
+        uid = m.uid
+        date = m.date
+        amount = m.amount
+        note = m.note
+        source = m.source
+        toItemUID = m.toItemUID
+        fromItemUID = m.fromItemUID
+        bufferEntryUID = m.bufferEntryUID
+        slipUID = m.slipUID
+    }
+}
+
 /// One instruction for putting things back. A step in the app records the steps that undo it.
 enum UndoStep: Codable {
     case deleteBufferEntry(UUID)
@@ -77,6 +140,13 @@ enum UndoStep: Codable {
     case setMonthCarry(UUID, Double, String)
     case restorePlanItem(PlanSnapshot)
     case refreshWishes
+    case addToBufferEntry(UUID, Double)
+    case addToSlip(UUID, Double)
+    /// Puts a buffer entry, off-plan note or top-up back exactly as it was (or back at all, if deleted).
+    case restoreBufferEntry(BufferSnapshot)
+    case restoreSlip(SlipSnapshot)
+    case restoreMove(MoveSnapshot)
+    case deleteMove(UUID)
 }
 
 /// What was done, newest first, each with a way to undo it.
@@ -272,15 +342,66 @@ enum History {
             }
         case .refreshWishes:
             refresh = true
+        case let .addToBufferEntry(id, amount):
+            if let e = all(BufferEntry.self, context).first(where: { $0.uid == id }) { e.amount += amount }
+        case let .addToSlip(id, amount):
+            if let s = all(Slip.self, context).first(where: { $0.uid == id }) { s.amount += amount }
+        case let .restoreBufferEntry(snapshot):
+            let entry = all(BufferEntry.self, context).first { $0.uid == snapshot.uid }
+                ?? { () -> BufferEntry in
+                    let made = BufferEntry(amount: snapshot.amount, note: snapshot.note, kind: snapshot.kind)
+                    made.uid = snapshot.uid
+                    context.insert(made)
+                    return made
+                }()
+            entry.amount = snapshot.amount
+            entry.note = snapshot.note
+            entry.kindRaw = snapshot.kind
+            entry.date = snapshot.date
+        case let .restoreSlip(snapshot):
+            let slip = all(Slip.self, context).first { $0.uid == snapshot.uid }
+                ?? { () -> Slip in
+                    let made = Slip(amount: snapshot.amount, source: snapshot.source, note: snapshot.note)
+                    made.uid = snapshot.uid
+                    context.insert(made)
+                    return made
+                }()
+            slip.amount = snapshot.amount
+            slip.note = snapshot.note
+            slip.sourceRaw = snapshot.source
+            slip.date = snapshot.date
+            slip.planUID = snapshot.planUID
+            slip.isDismissed = snapshot.dismissed
+        case let .restoreMove(snapshot):
+            let move = all(Move.self, context).first { $0.uid == snapshot.uid }
+                ?? { () -> Move in
+                    let made = Move(amount: snapshot.amount, source: snapshot.source)
+                    made.uid = snapshot.uid
+                    context.insert(made)
+                    return made
+                }()
+            move.amount = snapshot.amount
+            move.note = snapshot.note
+            move.source = snapshot.source
+            move.date = snapshot.date
+            move.toItemUID = snapshot.toItemUID
+            move.fromItemUID = snapshot.fromItemUID
+            move.bufferEntryUID = snapshot.bufferEntryUID
+            move.slipUID = snapshot.slipUID
+        case let .deleteMove(id):
+            if let m = all(Move.self, context).first(where: { $0.uid == id }) { context.delete(m) }
         }
     }
 
     // MARK: Ready-made recipes
 
-    /// Undo for a payment that's about to be deleted.
+    /// Undo for a payment that's about to be deleted. A pocket in a closed month passes the change on.
     static func deletedPayment(_ e: Expense, context: ModelContext) {
         let label = e.merchant.isEmpty ? "a payment" : e.merchant
-        record("Deleted \(Money.aed(e.amount)) at \(label)", icon: "trash",
-               steps: [.restoreExpense(ExpenseSnapshot(e))], context: context)
+        var steps: [UndoStep] = [.restoreExpense(ExpenseSnapshot(e))]
+        if let item = e.item {
+            steps += Ledger.propagate(item, delta: e.amount, context: context)
+        }
+        record("Deleted \(Money.aed(e.amount)) at \(label)", icon: "trash", steps: steps, context: context)
     }
 }
