@@ -17,6 +17,7 @@ struct AddExpenseView: View {
     @State private var selectedID: UUID?
     @State private var remember = true
     @State private var loaded = false
+    @State private var filled: Set<String> = []
     @FocusState private var amountFocused: Bool
 
     private var amount: Double { Money.parse(amountText) }
@@ -33,6 +34,18 @@ struct AddExpenseView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if existing == nil {
+                    Section {
+                        FillFromSource(forSubscription: false) { result in fill(from: result) }
+                    } header: {
+                        Text("Fill it in for me")
+                    } footer: {
+                        Text(filled.isEmpty
+                             ? "Paste a bank message or invoice, pick a photo or screenshot, or scan a receipt. It’s read on this iPhone; nothing is sent."
+                             : "Filled in from what you gave. The tinted fields are guesses: check them, then Save.")
+                    }
+                }
+
                 Section {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("AED")
@@ -44,6 +57,7 @@ struct AddExpenseView: View {
                             .focused($amountFocused)
                             .accessibilityLabel("Amount in AED")
                     }
+                    .filledHighlight(filled.contains("amount"))
                     if let existing, let source = PaymentSource(raw: existing.sourceRaw) {
                         Label(existing.card.isEmpty ? source.label : "\(source.label) · \(existing.card)",
                               systemImage: source.icon)
@@ -55,7 +69,9 @@ struct AddExpenseView: View {
                 Section {
                     TextField("Where", text: $merchant)
                         .textInputAutocapitalization(.words)
+                        .filledHighlight(filled.contains("where"))
                     DatePicker("Date", selection: $date, displayedComponents: [.date, .hourAndMinute])
+                        .filledHighlight(filled.contains("date"))
                     TextField("Note (optional)", text: $note)
                 }
 
@@ -101,6 +117,29 @@ struct AddExpenseView: View {
             }
             .onAppear(perform: load)
         }
+    }
+
+    /// Puts what was read into the form. The user checks it and saves.
+    private func fill(from result: ReadResult) {
+        var got: Set<String> = []
+        if let amount = result.amount {
+            amountText = Money.plain(amount)
+            got.insert("amount")
+        }
+        if let name = result.name {
+            merchant = name
+            got.insert("where")
+            if selectedID == nil, let item = Budget.ruleItem(for: name, in: month, context: context) {
+                selectedID = item.uid
+            }
+        }
+        if let paid = result.date {
+            date = paid
+            got.insert("date")
+        }
+        if !result.note.isEmpty && note.isEmpty { note = result.note }
+        amountFocused = false
+        withAnimation(.snappy) { filled = got }
     }
 
     private func chips(_ items: [MonthItem]) -> some View {

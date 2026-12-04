@@ -146,22 +146,38 @@ struct SubscriptionEditor: View {
     @State private var isActive = true
     @State private var note = ""
     @State private var loaded = false
+    @State private var filled: Set<String> = []
 
     var body: some View {
         NavigationStack {
             Form {
+                if existing == nil {
+                    Section {
+                        FillFromSource(forSubscription: true) { result in fill(from: result) }
+                    } header: {
+                        Text("Fill it in for me")
+                    } footer: {
+                        Text(filled.isEmpty
+                             ? "Paste the bank message or the invoice email, or pick a screenshot of the subscription page. It’s read on this iPhone; nothing is sent."
+                             : "Filled in from what you gave. The tinted fields are guesses: check them, then Save.")
+                    }
+                }
                 Section {
                     TextField("Name (Netflix, iCloud+…)", text: $name)
                         .textInputAutocapitalization(.words)
+                        .filledHighlight(filled.contains("name"))
                     HStack {
                         Text("Price (AED)")
                         Spacer()
                         AmountField(value: $price)
                     }
+                    .filledHighlight(filled.contains("price"))
                     Picker("Billed", selection: $cycle) {
                         ForEach(BillingCycle.allCases) { c in Text(c.label).tag(c) }
                     }
+                    .filledHighlight(filled.contains("cycle"))
                     DatePicker("Next renewal", selection: $nextRenewal, displayedComponents: .date)
+                        .filledHighlight(filled.contains("renewal"))
                 }
                 Section {
                     Toggle("Active", isOn: $isActive)
@@ -190,6 +206,17 @@ struct SubscriptionEditor: View {
             }
             .onAppear(perform: load)
         }
+    }
+
+    /// Puts what was read into the form. The user checks it and saves.
+    private func fill(from result: ReadResult) {
+        var got: Set<String> = []
+        if let value = result.name { name = value; got.insert("name") }
+        if let value = result.amount { price = value; got.insert("price") }
+        if let value = result.cycle { cycle = value; got.insert("cycle") }
+        if let value = result.nextRenewal { nextRenewal = value; got.insert("renewal") }
+        if !result.note.isEmpty && note.isEmpty { note = result.note }
+        withAnimation(.snappy) { filled = got }
     }
 
     private func load() {

@@ -40,5 +40,6 @@ targets:
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         NSFaceIDUsageDescription: Pocket Folio uses Face ID to keep your budget private.
+        NSCameraUsageDescription: Pocket Folio uses the camera to scan a receipt or invoice and fill in the amount for you. The photo is read on your iPhone and not kept.
         ITSAppUsesNonExemptEncryption: false
     scheme: {}
