@@ -525,10 +525,20 @@ struct PlanProgressView: View {
             }
             let covered = slips.filter { $0.planUID == plan.uid }
             if !covered.isEmpty {
-                Section("What it covers") {
+                Section {
                     ForEach(covered) { slip in
                         LabeledContent(slip.note.isEmpty ? "Off plan" : slip.note, value: Money.aed(slip.amount))
+                            .swipeActions {
+                                Button("Remove", role: .destructive) { remove(slip) }
+                            }
+                            .contextMenu {
+                                Button("Remove from the plan", systemImage: "xmark", role: .destructive) { remove(slip) }
+                            }
                     }
+                } header: {
+                    Text("What it covers")
+                } footer: {
+                    Text("Swipe left on a line that shouldn’t be here. The plan gets smaller by that amount.")
                 }
             }
             Section {
@@ -548,6 +558,14 @@ struct PlanProgressView: View {
             }
             Button("Keep going", role: .cancel) {}
         }
+    }
+
+    private func remove(_ slip: Slip) {
+        let label = slip.note.isEmpty ? "off plan" : slip.note
+        let steps = Ledger.removeSlip(slip, context: context)
+        try? context.save()
+        History.record("Removed “\(label)” from the back-on-track plan", icon: "xmark", steps: steps, context: context)
+        if !plan.isActive { dismiss() }
     }
 }
 
