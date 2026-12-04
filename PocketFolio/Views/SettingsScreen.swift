@@ -17,6 +17,9 @@ struct SettingsScreen: View {
     @AppStorage(Prefs.writtenReviewKey) private var writtenReview = true
     @AppStorage(Prefs.balanceReminderKey) private var balanceReminder = false
     @AppStorage(Prefs.leaveOutNamesKey) private var leaveOutNames = true
+    @AppStorage(Prefs.monthStyleKey) private var monthStyle = "detailed"
+    @AppStorage(Prefs.showDoneKey) private var showDone = true
+    @AppStorage(Prefs.showSplitKey) private var showSplit = true
     @Query private var rules: [MerchantRule]
     @Query private var subscriptions: [SubscriptionItem]
     @Query private var plan: [PlanItem]
@@ -28,6 +31,35 @@ struct SettingsScreen: View {
 
     var body: some View {
         Form {
+            Section {
+                Picker("Month screen", selection: $monthStyle) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Detailed")
+                        Text("Every number on one screen: income, plan, sent, spent, buffer")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .tag("detailed")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Calm")
+                        Text("One step at a time, details folded away")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .tag("calm")
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+                if monthStyle != "calm" {
+                    Toggle("Show done items", isOn: $showDone)
+                    Toggle("Show where the income goes", isOn: $showSplit)
+                }
+            } header: {
+                Text("Month screen")
+            } footer: {
+                Text("Same data either way. Switch any time.")
+            }
+
             Section {
                 Picker("Month starts on the", selection: $startDay) {
                     ForEach(1...28, id: \.self) { day in

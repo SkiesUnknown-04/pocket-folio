@@ -34,9 +34,55 @@ enum MonthSheet: Identifiable {
     }
 }
 
-/// The Month tab: one thing at a time. The top box changes with the month:
-/// before payday, payday, the rest of the month, or "off plan".
+/// The Month tab, in the look chosen in Settings.
 struct MonthScreen: View {
+    @AppStorage(Prefs.monthStyleKey) private var style = "detailed"
+
+    var body: some View {
+        if style == "calm" {
+            CalmMonthScreen()
+        } else {
+            DetailedMonthScreen()
+        }
+    }
+}
+
+/// What a Month sheet shows. Shared by both looks.
+struct MonthSheetContent: View {
+    @Environment(\.modelContext) private var context
+    let which: MonthSheet
+    let month: BudgetMonth
+
+    var body: some View {
+        switch which {
+        case .addPayment:
+            AddExpenseView(month: month)
+        case .sort:
+            SortFlowView()
+        case .paydayList:
+            PaydayListSheet(month: month)
+        case .backPlan:
+            BackPlanView()
+        case .slip:
+            SlipSheet()
+        case let .sweep(past):
+            SweepView(month: past)
+        case .moneyCheck:
+            MoneyCheckView(month: month)
+        case .balance:
+            BalanceCheckSheet()
+        case let .payBill(item):
+            PayBillSheet(item: item) { paid in
+                History.record("Paid \(paid.name)", icon: "checkmark.circle",
+                               steps: [.billUndo(paid.uid)], context: context)
+            }
+        }
+    }
+}
+
+/// The calm look: one thing at a time. The top box changes with the month:
+/// before payday, payday, the rest of the month, or "off plan".
+struct CalmMonthScreen: View {
     @Environment(\.modelContext) private var context
     @Query(sort: \BudgetMonth.startDate, order: .reverse) private var months: [BudgetMonth]
     @Query private var expenses: [Expense]
@@ -114,7 +160,7 @@ struct MonthScreen: View {
             .padding(20)
         }
         .sheet(item: $sheet) { which in
-            sheetView(which, month: month)
+            MonthSheetContent(which: which, month: month)
         }
         .fullScreenCover(isPresented: $paydayOpen) {
             PaydayFlowView(month: month)
@@ -127,33 +173,6 @@ struct MonthScreen: View {
         }
         .navigationDestination(isPresented: $historyOpen) {
             RecentChangesView()
-        }
-    }
-
-    @ViewBuilder
-    private func sheetView(_ which: MonthSheet, month: BudgetMonth) -> some View {
-        switch which {
-        case .addPayment:
-            AddExpenseView(month: month)
-        case .sort:
-            SortFlowView()
-        case .paydayList:
-            PaydayListSheet(month: month)
-        case .backPlan:
-            BackPlanView()
-        case .slip:
-            SlipSheet()
-        case let .sweep(past):
-            SweepView(month: past)
-        case .moneyCheck:
-            MoneyCheckView(month: month)
-        case .balance:
-            BalanceCheckSheet()
-        case let .payBill(item):
-            PayBillSheet(item: item) { paid in
-                History.record("Paid \(paid.name)", icon: "checkmark.circle",
-                               steps: [.billUndo(paid.uid)], context: context)
-            }
         }
     }
 

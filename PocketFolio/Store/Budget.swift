@@ -15,6 +15,10 @@ enum Prefs {
     static let todayPocketKey = "todayPocket"
     static let sortAllKey = "sortAllMyself"
     static let lastMoneyCheckKey = "lastMoneyCheck"
+    /// "detailed" (every number on one screen) or "calm" (one step at a time).
+    static let monthStyleKey = "monthStyle"
+    static let showDoneKey = "monthShowDone"
+    static let showSplitKey = "monthShowSplit"
 
     /// The day each budget month starts on (1–28).
     static var startDay: Int {
