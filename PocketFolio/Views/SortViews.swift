@@ -13,6 +13,7 @@ struct SortFlowView: View {
     @State private var rememberCard = true
     @State private var sortedCount = 0
     @State private var tick = 0
+    @State private var lastEntry: ActivityEntry?
 
     private var waiting: [Expense] {
         expenses.filter { $0.item == nil && !skipped.contains($0.uid) }
@@ -34,8 +35,26 @@ struct SortFlowView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
                 }
+                ToolbarItem(placement: .primaryAction) {
+                    if lastEntry != nil {
+                        Button {
+                            undoLast()
+                        } label: {
+                            Label("Undo", systemImage: "arrow.uturn.backward")
+                        }
+                    }
+                }
             }
             .sensoryFeedback(.success, trigger: tick)
+        }
+    }
+
+    private func undoLast() {
+        guard let entry = lastEntry else { return }
+        withAnimation(.snappy) {
+            History.undo(entry, context: context)
+            sortedCount = max(sortedCount - 1, 0)
+            lastEntry = nil
         }
     }
 
@@ -184,16 +203,24 @@ struct SortFlowView: View {
     }
 
     private func assign(_ expense: Expense, to item: MonthItem) {
+        var steps: [UndoStep] = [.unsortExpense(expense.uid)]
         expense.item = item
-        if item.kind.isOneOff { Bills.markPaid(item, on: expense.date) }
+        if item.kind.isOneOff {
+            if !item.isDone { steps.append(.setItemDone(item.uid, false, nil)) }
+            Bills.markPaid(item, on: expense.date)
+        }
         if rememberStore && !expense.merchant.isEmpty {
             Budget.remember(merchant: expense.merchant, item: item, context: context)
         }
         if rememberCard, !expense.card.isEmpty, item.kind.isPocket,
            let planItem = plan.first(where: { $0.uid == item.planItemID }) {
+            steps.append(.setCardMatch(planItem.uid, planItem.cardMatch))
             planItem.cardMatch = expense.card
         }
         try? context.save()
+        let label = expense.merchant.isEmpty ? Money.aed(expense.amount) : "\(expense.merchant) (\(Money.aed(expense.amount)))"
+        lastEntry = History.record("Sorted \(label) into \(item.name)", icon: "tray.and.arrow.down",
+                                   steps: steps, context: context, showBar: false)
         withAnimation(.snappy) {
             choosing = false
             sortedCount += 1
@@ -476,7 +503,8 @@ struct SweepView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 BigButton(title: "Looks good") {
-                    Sweep.apply(month, rows: rows, unplannedToBuffer: unplannedToBuffer, context: context)
+                    let steps = Sweep.apply(month, rows: rows, unplannedToBuffer: unplannedToBuffer, context: context)
+                    History.record("Closed \(Budget.title(for: month))", icon: "checkmark.seal", steps: steps, context: context)
                     dismiss()
                 }
                 .padding(.horizontal, 16)

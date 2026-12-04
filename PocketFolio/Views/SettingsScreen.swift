@@ -115,6 +115,11 @@ struct SettingsScreen: View {
                 } label: {
                     Label("Import a backup", systemImage: "square.and.arrow.down")
                 }
+                NavigationLink {
+                    RecentChangesView()
+                } label: {
+                    Label("Recent changes (undo)", systemImage: "clock.arrow.circlepath")
+                }
             } header: {
                 Text("Privacy and data")
             } footer: {

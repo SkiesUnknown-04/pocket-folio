@@ -174,6 +174,8 @@ struct PaydayFlowView: View {
     @State private var loaded = false
     @State private var copied = false
     @State private var tick = 0
+    @State private var lastItem: MonthItem?
+    @State private var lastEntry: ActivityEntry?
 
     var body: some View {
         VStack(spacing: 14) {
@@ -197,6 +199,16 @@ struct PaydayFlowView: View {
                     .frame(width: 44, alignment: .trailing)
             }
             StepDots(done: doneCount, total: total, current: queue.isEmpty ? nil : doneCount)
+            if let lastItem {
+                Button {
+                    undoLast()
+                } label: {
+                    Label("Undo \(lastItem.name)", systemImage: "arrow.uturn.backward")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 44)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
             if let item = queue.first {
                 step(item)
@@ -324,12 +336,30 @@ struct PaydayFlowView: View {
 
     private func markDone(_ item: MonthItem) {
         Payday.markSent(item, context: context)
+        lastEntry = Payday.recordSent(item, context: context, showBar: false)
         withAnimation(.snappy) {
+            lastItem = item
             queue.removeFirst()
             doneCount += 1
         }
         copied = false
         tick += 1
+    }
+
+    /// Puts the last one back as not done and shows it again.
+    private func undoLast() {
+        guard let item = lastItem else { return }
+        if let entry = lastEntry {
+            History.undo(entry, context: context)
+        } else {
+            Bills.undo(item, context: context)
+        }
+        withAnimation(.snappy) {
+            queue.insert(item, at: 0)
+            doneCount = max(doneCount - 1, 0)
+            lastItem = nil
+            lastEntry = nil
+        }
     }
 
     private func skip() {

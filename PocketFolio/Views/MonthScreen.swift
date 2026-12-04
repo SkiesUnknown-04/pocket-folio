@@ -52,8 +52,7 @@ struct MonthScreen: View {
     @State private var reviewOpen = false
     @State private var showSent = false
     @State private var showLimits = false
-    @State private var justDone: MonthItem?
-    @State private var doneTick = 0
+    @State private var historyOpen = false
 
     private var current: BudgetMonth? {
         let now = Date()
@@ -93,6 +92,7 @@ struct MonthScreen: View {
                     Button { sheet = .balance } label: { Label("Check my balance", systemImage: "building.columns") }
                     Button { sheet = .slip } label: { Label("Something unexpected", systemImage: "exclamationmark.bubble") }
                     Button { reviewOpen = true } label: { Label("Review \(Budget.shortTitle(for: month))", systemImage: "chart.bar.doc.horizontal") }
+                    Button { historyOpen = true } label: { Label("Recent changes", systemImage: "clock.arrow.circlepath") }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -113,21 +113,6 @@ struct MonthScreen: View {
             .accessibilityLabel("Add a payment")
             .padding(20)
         }
-        .overlay(alignment: .bottom) {
-            if let item = justDone {
-                UndoBar(text: "\(item.name) done") { undo(item) }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 92)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
-        .animation(.snappy, value: justDone?.uid)
-        .task(id: doneTick) {
-            guard doneTick > 0 else { return }
-            try? await Task.sleep(for: .seconds(4))
-            justDone = nil
-        }
-        .sensoryFeedback(.success, trigger: doneTick)
         .sheet(item: $sheet) { which in
             sheetView(which, month: month)
         }
@@ -139,6 +124,9 @@ struct MonthScreen: View {
         }
         .navigationDestination(isPresented: $reviewOpen) {
             ReviewScreen(month: month)
+        }
+        .navigationDestination(isPresented: $historyOpen) {
+            RecentChangesView()
         }
     }
 
@@ -163,8 +151,8 @@ struct MonthScreen: View {
             BalanceCheckSheet()
         case let .payBill(item):
             PayBillSheet(item: item) { paid in
-                justDone = paid
-                doneTick += 1
+                History.record("Paid \(paid.name)", icon: "checkmark.circle",
+                               steps: [.billUndo(paid.uid)], context: context)
             }
         }
     }
@@ -560,13 +548,11 @@ struct MonthScreen: View {
 
     private func markDone(_ item: MonthItem) {
         withAnimation(.snappy) { Payday.markSent(item, context: context) }
-        justDone = item
-        doneTick += 1
+        Payday.recordSent(item, context: context)
     }
 
     private func undo(_ item: MonthItem) {
         withAnimation(.snappy) { Bills.undo(item, context: context) }
-        if justDone?.uid == item.uid { justDone = nil }
     }
 }
 

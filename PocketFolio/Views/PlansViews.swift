@@ -65,11 +65,17 @@ struct SlipSheet: View {
         let label = text.isEmpty
             ? (source == "savings" ? "Taken from savings" : source == "current" ? "Extra from the current account" : "Taken from the buffer")
             : text
+        var steps: [UndoStep] = []
         if source == "buffer" {
-            context.insert(BufferEntry(amount: -amount, note: label, kind: "cover"))
+            let entry = BufferEntry(amount: -amount, note: label, kind: "cover")
+            context.insert(entry)
+            steps.append(.deleteBufferEntry(entry.uid))
         }
-        context.insert(Slip(amount: amount, source: source, note: label))
+        let slip = Slip(amount: amount, source: source, note: label)
+        context.insert(slip)
+        steps.append(.deleteSlip(slip.uid))
         try? context.save()
+        History.record("\(label): \(Money.aed(amount))", icon: "exclamationmark.bubble", steps: steps, context: context)
         dismiss()
     }
 }
@@ -367,14 +373,22 @@ struct BackPlanView: View {
     }
 
     private func start() {
-        Recovery.start(total: newTotal, months: months, bufferPart: bufferPart, bufferFirst: bufferFirst,
-                       cuts: cuts, unplannedPerMonth: fromUnplanned, context: context)
+        let made = Recovery.start(total: newTotal, months: months, bufferPart: bufferPart, bufferFirst: bufferFirst,
+                                  cuts: cuts, unplannedPerMonth: fromUnplanned, context: context)
+        var steps: [UndoStep] = [.removePlan(made.plan.uid)]
+        steps += made.slips.map { UndoStep.setSlipPlan($0, nil) }
+        if let folded = made.folded { steps.append(.setPlanActive(folded, true)) }
+        History.record("Started a \(months)-month back-on-track plan", icon: "arrow.uturn.backward",
+                       steps: steps, context: context)
         dismiss()
     }
 
     private func letItGo() {
+        let ids = openSlips.map(\.uid)
         for slip in openSlips { slip.isDismissed = true }
         try? context.save()
+        History.record("Let \(Money.aed(newTotal)) go without a plan", icon: "xmark",
+                       steps: ids.map { UndoStep.setSlipDismissed($0, false) }, context: context)
         dismiss()
     }
 }
@@ -506,6 +520,8 @@ struct PlanProgressView: View {
         .confirmationDialog("Stop the back-on-track plan?", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("Stop it", role: .destructive) {
                 Recovery.stop(plan, context: context)
+                History.record("Stopped the back-on-track plan", icon: "stop.circle",
+                               steps: [.setPlanActive(plan.uid, true)], context: context)
                 dismiss()
             }
             Button("Keep going", role: .cancel) {}
@@ -596,7 +612,7 @@ struct BuyListView: View {
         .confirmationDialog(buying.map { "Bought \($0.name)?" } ?? "", isPresented: Binding(
             get: { buying != nil }, set: { if !$0 { buying = nil } }), titleVisibility: .visible) {
             Button("Yes, I bought it") {
-                if let wish = buying { Wishes.markBought(wish, context: context) }
+                if let wish = buying { bought(wish) }
                 buying = nil
             }
             Button("Not yet", role: .cancel) { buying = nil }
@@ -610,6 +626,26 @@ struct BuyListView: View {
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(.secondary)
             .padding(.horizontal, 4)
+    }
+
+    private func bought(_ wish: WishItem) {
+        let entry = Wishes.markBought(wish, context: context)
+        var steps: [UndoStep] = []
+        if let entry { steps.append(.deleteBufferEntry(entry)) }
+        steps.append(.setWishBought(wish.uid, nil))
+        History.record("Bought \(wish.name)", icon: "bag", steps: steps, context: context)
+    }
+
+    private func letGo(_ wish: WishItem) {
+        let before = wish.droppedAt
+        Wishes.drop(wish, context: context)
+        History.record("Let \(wish.name) go", icon: "xmark", steps: [.setWishDropped(wish.uid, before)], context: context)
+    }
+
+    private func keep(_ wish: WishItem) {
+        let before = wish.waitUntil
+        Wishes.keep(wish, context: context)
+        History.record("Added \(wish.name) to the list", icon: "bag", steps: [.setWishWait(wish.uid, before)], context: context)
     }
 
     private func activeCard(_ wish: WishItem) -> some View {
@@ -631,7 +667,7 @@ struct BuyListView: View {
                     Button { Wishes.move(wish, by: 1, context: context); Wishes.refreshCurrentMonth(context) } label: {
                         Label("Move down", systemImage: "arrow.down")
                     }
-                    Button(role: .destructive) { Wishes.drop(wish, context: context) } label: {
+                    Button(role: .destructive) { letGo(wish) } label: {
                         Label("Let it go", systemImage: "xmark")
                     }
                 } label: {
@@ -708,7 +744,7 @@ struct BuyListView: View {
                     Label("Move down", systemImage: "arrow.down")
                 }
                 Button { buying = wish } label: { Label("I bought it", systemImage: "checkmark.circle") }
-                Button(role: .destructive) { Wishes.drop(wish, context: context) } label: {
+                Button(role: .destructive) { letGo(wish) } label: {
                     Label("Let it go", systemImage: "xmark")
                 }
             } label: {
@@ -742,13 +778,13 @@ struct BuyListView: View {
             if decide {
                 HStack(spacing: 10) {
                     Button {
-                        Wishes.keep(wish, context: context)
+                        keep(wish)
                     } label: {
                         Text("Yes, add it").font(.headline).frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.borderedProminent)
                     Button {
-                        Wishes.drop(wish, context: context)
+                        letGo(wish)
                     } label: {
                         Text("Let it go").font(.headline).frame(maxWidth: .infinity, minHeight: 44)
                     }
@@ -756,8 +792,8 @@ struct BuyListView: View {
                 }
             } else {
                 Menu("Decide now") {
-                    Button("Add it to the list") { Wishes.keep(wish, context: context) }
-                    Button("Let it go", role: .destructive) { Wishes.drop(wish, context: context) }
+                    Button("Add it to the list") { keep(wish) }
+                    Button("Let it go", role: .destructive) { letGo(wish) }
                 }
                 .font(.subheadline.weight(.semibold))
                 .frame(minHeight: 44)
@@ -876,16 +912,23 @@ struct BuyAddView: View {
         wish.order = 10_000
         context.insert(wish)
         if buyNow {
-            Wishes.buyNowFromBuffer(wish, context: context)
+            let made = Wishes.buyNowFromBuffer(wish, context: context)
+            History.record("Bought \(wish.name) from the buffer (\(Money.aed(wish.price)))", icon: "bag",
+                           steps: [.deleteBufferEntry(made.entry), .deleteSlip(made.slip), .deleteWish(wish.uid)],
+                           context: context)
         } else if !isNeed && wait {
             wish.waitUntil = waitUntil
             try? context.save()
             RenewalReminders.requestPermission { granted in
                 if granted { Wishes.remind(wish) }
             }
+            History.record("Added \(wish.name) to think about for 7 days", icon: "clock",
+                           steps: [.deleteWish(wish.uid)], context: context)
         } else {
             Wishes.place(wish, context: context)
             Wishes.refreshCurrentMonth(context)
+            History.record("Added \(wish.name) to things to buy", icon: "bag",
+                           steps: [.deleteWish(wish.uid)], context: context)
         }
         try? context.save()
         dismiss()

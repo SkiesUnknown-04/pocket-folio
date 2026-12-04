@@ -218,6 +218,25 @@ enum Payday {
         }
     }
 
+    /// Notes a payday step so it can be undone.
+    @discardableResult
+    static func recordSent(_ item: MonthItem, context: ModelContext, showBar: Bool = true) -> ActivityEntry? {
+        let title: String
+        switch item.systemRole {
+        case Roles.refillBuffer: title = "Sent \(Money.aed(item.planned)) back to the buffer"
+        case Roles.refillSavings: title = "Sent \(Money.aed(item.planned)) back to savings"
+        case Roles.purchase: title = "Set aside \(Money.aed(item.planned)) for \(item.name)"
+        default:
+            switch item.kind.role {
+            case .bill: title = "Paid \(item.name)"
+            case .savings: title = "Moved \(Money.aed(item.planned)) to \(item.name)"
+            default: title = "Sent \(Money.aed(item.planned)) to \(item.name)"
+            }
+        }
+        return History.record(title, icon: "checkmark.circle", steps: [.billUndo(item.uid)],
+                              context: context, showBar: showBar)
+    }
+
     /// A notification when the salary arrives: how many transfers it's time for.
     static func notifyArrived(incomeName: String, count: Int) {
         guard count > 0 else { return }
@@ -264,17 +283,26 @@ enum Sweep {
         return Budget.makeMonth(start: month.endDate, end: Budget.periodEnd(from: month.endDate), context: context)
     }
 
-    static func apply(_ month: BudgetMonth, rows: [Row], unplannedToBuffer: Bool, context: ModelContext) {
+    /// Closes the month. Returns the steps that undo it.
+    @discardableResult
+    static func apply(_ month: BudgetMonth, rows: [Row], unplannedToBuffer: Bool, context: ModelContext) -> [UndoStep] {
         let nextMonth = Sweep.next(after: month, context: context)
         let name = Budget.shortTitle(for: month)
         let plan = Budget.planItems(context)
+        var undo: [UndoStep] = [.setMonthClosed(month.uid, false)]
         for row in rows {
             if row.toBuffer {
-                context.insert(BufferEntry(amount: row.amount, note: "Left in \(row.item.name), \(name)", kind: "sweep"))
+                let entry = BufferEntry(amount: row.amount, note: "Left in \(row.item.name), \(name)", kind: "sweep")
+                context.insert(entry)
+                undo.append(.deleteBufferEntry(entry.uid))
                 if row.amount < 0 {
-                    context.insert(Slip(amount: -row.amount, source: "buffer", note: "\(row.item.name) went over in \(name)"))
+                    let slip = Slip(amount: -row.amount, source: "buffer", note: "\(row.item.name) went over in \(name)")
+                    context.insert(slip)
+                    undo.append(.deleteSlip(slip.uid))
                 }
             } else if let nextItem = nextMonth.sortedItems.first(where: { $0.planItemID == row.item.planItemID && $0.kind.isPocket }) {
+                undo.append(.setItemPlanned(nextItem.uid, nextItem.planned))
+                undo.append(.addToItem(nextItem.uid, "carriedIn", -row.amount))
                 nextItem.carriedIn += row.amount
                 if let rule = plan.first(where: { $0.uid == row.item.planItemID }), rule.refillsToLimit, !nextItem.isDone {
                     nextItem.planned = max(rule.amount - nextItem.planCut - nextItem.carriedIn, 0)
@@ -284,17 +312,23 @@ enum Sweep {
         let extra = unplanned(in: month)
         if abs(extra) >= 0.5 {
             if unplannedToBuffer {
-                context.insert(BufferEntry(amount: extra, note: "Not used in \(name)", kind: "sweep"))
+                let entry = BufferEntry(amount: extra, note: "Not used in \(name)", kind: "sweep")
+                context.insert(entry)
+                undo.append(.deleteBufferEntry(entry.uid))
                 if extra < 0 {
-                    context.insert(Slip(amount: -extra, source: "buffer", note: "\(name) came up short"))
+                    let slip = Slip(amount: -extra, source: "buffer", note: "\(name) came up short")
+                    context.insert(slip)
+                    undo.append(.deleteSlip(slip.uid))
                 }
             } else {
+                undo.append(.setMonthCarry(nextMonth.uid, nextMonth.carryIn, nextMonth.carryNote))
                 nextMonth.carryIn += extra
                 nextMonth.carryNote = "from \(Budget.title(for: month))"
             }
         }
         month.isClosed = true
         try? context.save()
+        return undo
     }
 }
 
@@ -374,12 +408,15 @@ enum Recovery {
     /// (or the next one, if this month's payday is done).
     @discardableResult
     static func start(total: Double, months: Int, bufferPart: Double, bufferFirst: Bool,
-                      cuts: [UUID: Double], unplannedPerMonth: Double, context: ModelContext) -> RecoveryPlan {
+                      cuts: [UUID: Double], unplannedPerMonth: Double,
+                      context: ModelContext) -> (plan: RecoveryPlan, folded: UUID?, slips: [UUID]) {
         var amount = total
+        var folded: UUID?
         // A plan already running is folded into the new one.
         if let old = active(context) {
             amount += remaining(old, context: context)
             stop(old, context: context)
+            folded = old.uid
         }
         let plan = RecoveryPlan(total: amount, months: months)
         plan.bufferPart = min(bufferPart, amount)
@@ -387,13 +424,14 @@ enum Recovery {
         plan.cutsText = cutsText(cuts)
         plan.unplannedPerMonth = unplannedPerMonth
         context.insert(plan)
-        for slip in uncovered(context) { slip.planUID = plan.uid }
+        let covered = uncovered(context)
+        for slip in covered { slip.planUID = plan.uid }
         let month = Budget.ensureCurrentMonth(context)
         if !Payday.pending(in: month).filter({ !$0.isSystem }).isEmpty || month.sortedIncomes.allSatisfy({ !$0.received }) {
             apply(plan, to: month, context: context)
         }
         try? context.save()
-        return plan
+        return (plan, folded, covered.map(\.uid))
     }
 
     static func applyActive(to month: BudgetMonth, context: ModelContext) {
@@ -622,11 +660,15 @@ enum Wishes {
         return Budget.calendar.date(byAdding: .month, value: max(months, 0), to: now)
     }
 
-    /// Bought with the money set aside (in the buffer account).
-    static func markBought(_ wish: WishItem, context: ModelContext) {
+    /// Bought with the money set aside (in the buffer account). Returns the buffer entry it made.
+    @discardableResult
+    static func markBought(_ wish: WishItem, context: ModelContext) -> UUID? {
         let amount = saved(wish, context: context)
+        var entryID: UUID?
         if amount > 0.004 {
-            context.insert(BufferEntry(amount: -amount, note: "Bought \(wish.name)", kind: "bought"))
+            let entry = BufferEntry(amount: -amount, note: "Bought \(wish.name)", kind: "bought")
+            context.insert(entry)
+            entryID = entry.uid
         }
         wish.boughtAt = Date()
         for item in setAsideItems(wish, context: context) where !item.isDone {
@@ -634,14 +676,20 @@ enum Wishes {
         }
         try? context.save()
         refreshCurrentMonth(context)
+        return entryID
     }
 
     /// Bought straight away from the buffer: a back-on-track plan wins it back.
-    static func buyNowFromBuffer(_ wish: WishItem, context: ModelContext) {
-        context.insert(BufferEntry(amount: -wish.price, note: "Bought \(wish.name)", kind: "purchase"))
-        context.insert(Slip(amount: wish.price, source: "buffer", note: "Bought \(wish.name)"))
+    /// Returns the buffer entry and the off-plan note it made.
+    @discardableResult
+    static func buyNowFromBuffer(_ wish: WishItem, context: ModelContext) -> (entry: UUID, slip: UUID) {
+        let entry = BufferEntry(amount: -wish.price, note: "Bought \(wish.name)", kind: "purchase")
+        let slip = Slip(amount: wish.price, source: "buffer", note: "Bought \(wish.name)")
+        context.insert(entry)
+        context.insert(slip)
         wish.boughtAt = Date()
         try? context.save()
+        return (entry.uid, slip.uid)
     }
 
     static func drop(_ wish: WishItem, context: ModelContext) {

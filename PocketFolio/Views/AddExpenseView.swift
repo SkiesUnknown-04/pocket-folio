@@ -132,13 +132,23 @@ struct AddExpenseView: View {
     private func save() {
         let value = amount
         guard value > 0 else { return }
+        var steps: [UndoStep] = []
         let expense: Expense
         if let existing {
             expense = existing
+            steps.append(.restoreExpense(ExpenseSnapshot(existing)))
         } else {
             expense = Expense(amount: value, merchant: trimmedMerchant, date: date)
             context.insert(expense)
+            steps.append(.deleteExpense(expense.uid))
         }
+        if let item = selectedItem, item.kind.isOneOff, !item.isDone {
+            steps.append(.setItemDone(item.uid, false, nil))
+        }
+        let label = trimmedMerchant.isEmpty ? "" : " at \(trimmedMerchant)"
+        let title = existing == nil
+            ? "Added \(Money.aed(value))\(label)"
+            : (existing?.item == nil && selectedItem != nil ? "Sorted \(Money.aed(value))\(label)" : "Changed a payment\(label)")
         expense.amount = value
         expense.merchant = trimmedMerchant
         expense.note = note
@@ -149,11 +159,13 @@ struct AddExpenseView: View {
             Budget.remember(merchant: trimmedMerchant, item: item, context: context)
         }
         try? context.save()
+        History.record(title, icon: "creditcard", steps: steps, context: context)
         dismiss()
     }
 
     private func delete() {
         if let existing {
+            History.deletedPayment(existing, context: context)
             context.delete(existing)
             try? context.save()
         }
@@ -213,7 +225,10 @@ struct ItemDetailView: View {
                         .buttonStyle(.plain)
                     }
                     .onDelete { offsets in
-                        for index in offsets { context.delete(payments[index]) }
+                        for index in offsets {
+                            History.deletedPayment(payments[index], context: context)
+                            context.delete(payments[index])
+                        }
                         try? context.save()
                     }
                 }

@@ -76,7 +76,12 @@ struct PlanScreen: View {
                         PlanItemRow(item: item)
                     }
                     .onDelete { offsets in
-                        for index in offsets { context.delete(list[index]) }
+                        for index in offsets {
+                            let item = list[index]
+                            History.record("Removed \(item.name) from the plan", icon: "trash",
+                                           steps: [.restorePlanItem(PlanSnapshot(item))], context: context)
+                            context.delete(item)
+                        }
                         try? context.save()
                     }
                     Button {

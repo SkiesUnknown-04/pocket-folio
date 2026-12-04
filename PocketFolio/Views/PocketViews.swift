@@ -79,7 +79,10 @@ struct PocketDetailView: View {
                         .buttonStyle(.plain)
                     }
                     .onDelete { offsets in
-                        for index in offsets { context.delete(payments[index]) }
+                        for index in offsets {
+                            History.deletedPayment(payments[index], context: context)
+                            context.delete(payments[index])
+                        }
                         try? context.save()
                     }
                 }
@@ -267,8 +270,10 @@ struct UpdateBalanceSheet: View {
                                   note: "", date: Date(), source: "pocketUpdate")
             context.insert(expense)
             expense.item = item
+            try? context.save()
+            History.record("Updated \(item.name) to \(Money.aed(actual))", icon: "arrow.triangle.2.circlepath",
+                           steps: [.deleteExpense(expense.uid)], context: context)
         }
-        try? context.save()
         dismiss()
     }
 }
@@ -353,21 +358,33 @@ struct TopUpSheet: View {
 
     private func save(_ others: [MonthItem]) {
         guard amount > 0 else { return }
+        var steps: [UndoStep] = [.addToItem(item.uid, "extraIn", -amount)]
+        var from = "the buffer"
         switch source {
         case .buffer:
             item.extraIn += amount
-            context.insert(BufferEntry(amount: -amount, note: "Topped up \(item.name)", kind: "cover"))
-            context.insert(Slip(amount: amount, source: "buffer", note: "Topped up \(item.name)"))
+            let entry = BufferEntry(amount: -amount, note: "Topped up \(item.name)", kind: "cover")
+            let slip = Slip(amount: amount, source: "buffer", note: "Topped up \(item.name)")
+            context.insert(entry)
+            context.insert(slip)
+            steps += [.deleteBufferEntry(entry.uid), .deleteSlip(slip.uid)]
         case .pocket:
             guard let other = others.first(where: { $0.uid == fromPocket }) ?? others.first else { return }
             other.extraIn -= amount
             item.extraIn += amount
+            steps.append(.addToItem(other.uid, "extraIn", amount))
+            from = other.name
         case .current:
             item.extraIn += amount
             item.extraFromCurrent += amount
-            context.insert(Slip(amount: amount, source: "current", note: "Extra for \(item.name)"))
+            let slip = Slip(amount: amount, source: "current", note: "Extra for \(item.name)")
+            context.insert(slip)
+            steps += [.addToItem(item.uid, "extraFromCurrent", -amount), .deleteSlip(slip.uid)]
+            from = "the current account"
         }
         try? context.save()
+        History.record("Topped up \(item.name) with \(Money.aed(amount)) from \(from)", icon: "arrow.up.circle",
+                       steps: steps, context: context)
         dismiss()
     }
 }
@@ -503,10 +520,13 @@ struct BufferSetSheet: View {
                     Button("Save") {
                         let difference = value - current
                         if abs(difference) >= 0.01 {
-                            context.insert(BufferEntry(amount: difference,
-                                                       note: isFirst ? "Starting balance" : "Matched to the bank",
-                                                       kind: isFirst ? "start" : "adjust"))
+                            let entry = BufferEntry(amount: difference,
+                                                    note: isFirst ? "Starting balance" : "Matched to the bank",
+                                                    kind: isFirst ? "start" : "adjust")
+                            context.insert(entry)
                             try? context.save()
+                            History.record("Set the buffer to \(Money.aed(value))", icon: "equal.circle",
+                                           steps: [.deleteBufferEntry(entry.uid)], context: context)
                         }
                         dismiss()
                     }

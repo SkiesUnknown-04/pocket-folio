@@ -1,0 +1,286 @@
+import Foundation
+import SwiftData
+import Observation
+
+/// A payment exactly as it was, so a delete or an edit can be put back.
+struct ExpenseSnapshot: Codable {
+    var uid: UUID
+    var amount: Double
+    var merchant: String
+    var note: String
+    var date: Date
+    var source: String
+    var card: String
+    var itemUID: UUID?
+
+    init(_ e: Expense) {
+        uid = e.uid
+        amount = e.amount
+        merchant = e.merchant
+        note = e.note
+        date = e.date
+        source = e.sourceRaw
+        card = e.card
+        itemUID = e.item?.uid
+    }
+}
+
+/// A plan item exactly as it was, so a delete can be put back.
+struct PlanSnapshot: Codable {
+    var uid: UUID
+    var name: String
+    var kind: String
+    var amount: Double
+    var order: Int
+    var refill: String
+    var leftover: String
+    var cardMatch: String
+    var payFrom: String
+
+    init(_ p: PlanItem) {
+        uid = p.uid
+        name = p.name
+        kind = p.kindRaw
+        amount = p.amount
+        order = p.order
+        refill = p.refillRaw
+        leftover = p.leftoverRaw
+        cardMatch = p.cardMatch
+        payFrom = p.payFrom
+    }
+}
+
+/// One instruction for putting things back. A step in the app records the steps that undo it.
+enum UndoStep: Codable {
+    case deleteBufferEntry(UUID)
+    case deleteSlip(UUID)
+    case deleteExpense(UUID)
+    case deleteWish(UUID)
+    /// A month item back to not paid / not sent (payments made in the app are removed).
+    case billUndo(UUID)
+    case setItemDone(UUID, Bool, Date?)
+    /// Adds to a pocket's "carriedIn", "extraIn" or "extraFromCurrent".
+    case addToItem(UUID, String, Double)
+    case setItemPlanned(UUID, Double)
+    case unsortExpense(UUID)
+    case restoreExpense(ExpenseSnapshot)
+    case setCardMatch(UUID, String)
+    case setWishBought(UUID, Date?)
+    case setWishDropped(UUID, Date?)
+    case setWishWait(UUID, Date?)
+    case setSlipPlan(UUID, UUID?)
+    case setSlipDismissed(UUID, Bool)
+    /// True: the plan runs again and is built into this month. False: it stops.
+    case setPlanActive(UUID, Bool)
+    case removePlan(UUID)
+    case setMonthClosed(UUID, Bool)
+    case setMonthCarry(UUID, Double, String)
+    case restorePlanItem(PlanSnapshot)
+    case refreshWishes
+}
+
+/// What was done, newest first, each with a way to undo it.
+@Model
+final class ActivityEntry {
+    var uid: UUID = UUID()
+    var date: Date = Date()
+    var title: String = ""
+    var icon: String = "arrow.uturn.backward"
+    var stepsData: Data = Data()
+    var undoneAt: Date?
+
+    init(title: String, icon: String, stepsData: Data) {
+        self.uid = UUID()
+        self.date = Date()
+        self.title = title
+        self.icon = icon
+        self.stepsData = stepsData
+    }
+}
+
+/// The latest step, shown in the Undo bar for a few seconds.
+@Observable
+final class UndoCenter {
+    static let shared = UndoCenter()
+    var latest: ActivityEntry?
+    var tick = 0
+}
+
+enum History {
+    /// How long steps stay undoable from Recent changes.
+    static let keepDays = 60
+
+    /// Notes a step and shows the Undo bar.
+    @discardableResult
+    static func record(_ title: String, icon: String = "arrow.uturn.backward", steps: [UndoStep],
+                       context: ModelContext, showBar: Bool = true) -> ActivityEntry? {
+        guard !steps.isEmpty, let data = try? JSONEncoder().encode(steps) else { return nil }
+        let entry = ActivityEntry(title: title, icon: icon, stepsData: data)
+        context.insert(entry)
+        try? context.save()
+        if showBar {
+            UndoCenter.shared.latest = entry
+            UndoCenter.shared.tick += 1
+        }
+        return entry
+    }
+
+    static func entries(_ context: ModelContext) -> [ActivityEntry] {
+        let descriptor = FetchDescriptor<ActivityEntry>(sortBy: [SortDescriptor(\.date, order: .reverse)])
+        return (try? context.fetch(descriptor)) ?? []
+    }
+
+    /// Drops steps older than 60 days.
+    static func prune(_ context: ModelContext) {
+        let limit = Date().addingTimeInterval(-Double(keepDays) * 86_400)
+        var changed = false
+        for entry in entries(context) where entry.date < limit {
+            context.delete(entry)
+            changed = true
+        }
+        if changed { try? context.save() }
+    }
+
+    /// Puts things back as they were before the step.
+    static func undo(_ entry: ActivityEntry, context: ModelContext) {
+        guard entry.undoneAt == nil,
+              let steps = try? JSONDecoder().decode([UndoStep].self, from: entry.stepsData) else { return }
+        var refresh = false
+        for step in steps {
+            apply(step, context: context, refresh: &refresh)
+        }
+        entry.undoneAt = Date()
+        try? context.save()
+        if refresh { Wishes.refreshCurrentMonth(context) }
+        if UndoCenter.shared.latest?.uid == entry.uid { UndoCenter.shared.latest = nil }
+    }
+
+    private static func all<T: PersistentModel>(_ type: T.Type, _ context: ModelContext) -> [T] {
+        (try? context.fetch(FetchDescriptor<T>())) ?? []
+    }
+
+    private static func item(_ id: UUID, _ context: ModelContext) -> MonthItem? {
+        all(MonthItem.self, context).first { $0.uid == id }
+    }
+
+    private static func wish(_ id: UUID, _ context: ModelContext) -> WishItem? {
+        all(WishItem.self, context).first { $0.uid == id }
+    }
+
+    private static func apply(_ step: UndoStep, context: ModelContext, refresh: inout Bool) {
+        switch step {
+        case let .deleteBufferEntry(id):
+            if let e = all(BufferEntry.self, context).first(where: { $0.uid == id }) { context.delete(e) }
+        case let .deleteSlip(id):
+            if let s = all(Slip.self, context).first(where: { $0.uid == id }) { context.delete(s) }
+        case let .deleteExpense(id):
+            if let e = all(Expense.self, context).first(where: { $0.uid == id }) { context.delete(e) }
+        case let .deleteWish(id):
+            if let w = wish(id, context) {
+                for setAside in Wishes.setAsideItems(w, context: context) where !setAside.isDone {
+                    context.delete(setAside)
+                }
+                Wishes.cancelReminder(w)
+                context.delete(w)
+            }
+            refresh = true
+        case let .billUndo(id):
+            if let i = item(id, context) { Bills.undo(i, context: context) }
+        case let .setItemDone(id, done, date):
+            if let i = item(id, context) {
+                i.isDone = done
+                i.paidAt = date
+            }
+        case let .addToItem(id, field, amount):
+            if let i = item(id, context) {
+                switch field {
+                case "carriedIn": i.carriedIn += amount
+                case "extraFromCurrent": i.extraFromCurrent += amount
+                default: i.extraIn += amount
+                }
+            }
+        case let .setItemPlanned(id, value):
+            item(id, context)?.planned = value
+        case let .unsortExpense(id):
+            all(Expense.self, context).first(where: { $0.uid == id })?.item = nil
+        case let .restoreExpense(snapshot):
+            let existing = all(Expense.self, context).first { $0.uid == snapshot.uid }
+            let expense = existing ?? Expense(amount: snapshot.amount, merchant: snapshot.merchant)
+            if existing == nil {
+                expense.uid = snapshot.uid
+                context.insert(expense)
+            }
+            expense.amount = snapshot.amount
+            expense.merchant = snapshot.merchant
+            expense.note = snapshot.note
+            expense.date = snapshot.date
+            expense.sourceRaw = snapshot.source
+            expense.card = snapshot.card
+            expense.item = snapshot.itemUID.flatMap { item($0, context) }
+        case let .setCardMatch(id, value):
+            all(PlanItem.self, context).first(where: { $0.uid == id })?.cardMatch = value
+        case let .setWishBought(id, date):
+            wish(id, context)?.boughtAt = date
+            refresh = true
+        case let .setWishDropped(id, date):
+            wish(id, context)?.droppedAt = date
+            refresh = true
+        case let .setWishWait(id, date):
+            if let w = wish(id, context) {
+                w.waitUntil = date
+                if let date, date > Date() { Wishes.remind(w) }
+            }
+            refresh = true
+        case let .setSlipPlan(id, plan):
+            all(Slip.self, context).first(where: { $0.uid == id })?.planUID = plan
+        case let .setSlipDismissed(id, dismissed):
+            all(Slip.self, context).first(where: { $0.uid == id })?.isDismissed = dismissed
+        case let .setPlanActive(id, active):
+            if let plan = all(RecoveryPlan.self, context).first(where: { $0.uid == id }) {
+                if active {
+                    plan.isActive = true
+                    plan.finishedAt = nil
+                    Recovery.apply(plan, to: Budget.ensureCurrentMonth(context), context: context)
+                } else {
+                    Recovery.stop(plan, context: context)
+                }
+            }
+        case let .removePlan(id):
+            if let plan = all(RecoveryPlan.self, context).first(where: { $0.uid == id }) {
+                Recovery.stop(plan, context: context)
+                // Refills already sent stay as they are; the plan itself goes.
+                context.delete(plan)
+            }
+        case let .setMonthClosed(id, closed):
+            all(BudgetMonth.self, context).first(where: { $0.uid == id })?.isClosed = closed
+        case let .setMonthCarry(id, carry, note):
+            if let m = all(BudgetMonth.self, context).first(where: { $0.uid == id }) {
+                m.carryIn = carry
+                m.carryNote = note
+            }
+        case let .restorePlanItem(snapshot):
+            if all(PlanItem.self, context).first(where: { $0.uid == snapshot.uid }) == nil {
+                let kind = ItemKind(rawValue: snapshot.kind) ?? .bill
+                let p = PlanItem(name: snapshot.name, group: kind.group, kind: kind,
+                                 amount: snapshot.amount, order: snapshot.order)
+                p.uid = snapshot.uid
+                p.refillRaw = snapshot.refill
+                p.leftoverRaw = snapshot.leftover
+                p.cardMatch = snapshot.cardMatch
+                p.payFrom = snapshot.payFrom
+                context.insert(p)
+            }
+        case .refreshWishes:
+            refresh = true
+        }
+    }
+
+    // MARK: Ready-made recipes
+
+    /// Undo for a payment that's about to be deleted.
+    static func deletedPayment(_ e: Expense, context: ModelContext) {
+        let label = e.merchant.isEmpty ? "a payment" : e.merchant
+        record("Deleted \(Money.aed(e.amount)) at \(label)", icon: "trash",
+               steps: [.restoreExpense(ExpenseSnapshot(e))], context: context)
+    }
+}

@@ -33,7 +33,7 @@ enum PocketStore {
         let schema = Schema([
             PlanItem.self, IncomeSource.self, BudgetMonth.self, MonthItem.self,
             MonthIncome.self, Expense.self, MerchantRule.self, SubscriptionItem.self, BalanceCheck.self,
-            BufferEntry.self, Slip.self, RecoveryPlan.self, WishItem.self
+            BufferEntry.self, Slip.self, RecoveryPlan.self, WishItem.self, ActivityEntry.self
         ])
         let config = ModelConfiguration(schema: schema, cloudKitDatabase: .none)
         do {

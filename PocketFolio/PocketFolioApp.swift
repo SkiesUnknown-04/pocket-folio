@@ -19,6 +19,7 @@ struct RootView: View {
     @AppStorage(Prefs.faceIDKey) private var faceIDLock = false
     @State private var unlocked = false
     @State private var tab = 0
+    @State private var undoCenter = UndoCenter.shared
 
     var body: some View {
         ZStack {
@@ -43,10 +44,28 @@ struct RootView: View {
                 PrivacyCover()
             }
         }
+        .overlay(alignment: .bottom) {
+            if let entry = undoCenter.latest, entry.undoneAt == nil, !(faceIDLock && !unlocked) {
+                UndoBar(text: entry.title) {
+                    withAnimation(.snappy) { History.undo(entry, context: context) }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 150)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: undoCenter.latest?.uid)
+        .task(id: undoCenter.tick) {
+            guard undoCenter.tick > 0 else { return }
+            try? await Task.sleep(for: .seconds(6))
+            undoCenter.latest = nil
+        }
+        .sensoryFeedback(.success, trigger: undoCenter.tick)
         .onAppear {
             Budget.seedIfNeeded(context)
             Budget.convertOldKinds(context)
             Budget.ensureCurrentMonth(context)
+            History.prune(context)
             // Payday and "still want it?" reminders need permission once.
             if UserDefaults.standard.bool(forKey: Prefs.bankAlertsKey) {
                 RenewalReminders.requestPermission { _ in }
