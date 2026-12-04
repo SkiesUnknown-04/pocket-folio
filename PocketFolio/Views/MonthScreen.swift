@@ -235,16 +235,15 @@ struct MonthScreen: View {
                         .font(.headline)
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity, minHeight: 50)
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.3), lineWidth: 1.5))
+                        .concentricStroke(Color.white.opacity(0.3), lineWidth: 1.5)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(20)
         .foregroundStyle(.white)
-        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.pfHero))
+        .akFrame(FrameToken.container, Color.pfHero, force: true)
     }
 
     @ViewBuilder
@@ -330,7 +329,7 @@ struct MonthScreen: View {
             .font(.headline)
             .foregroundStyle(Color(UIColor(hex: 0x0F2E2A)))
             .frame(maxWidth: .infinity, minHeight: 52)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.pfHeroMint))
+            .concentricBackground(Color.pfHeroMint)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -413,9 +412,7 @@ struct MonthScreen: View {
                         .monospacedDigit()
                     Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
                 }
-                .padding(14)
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(PocketStyle.buffer.tint))
-                .contentShape(Rectangle())
+                .akFrame(FrameToken.row, PocketStyle.buffer.tint)
             }
             .buttonStyle(.plain)
             .accessibilityHint("Shows what went in and out of the buffer")

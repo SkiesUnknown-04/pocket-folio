@@ -176,9 +176,8 @@ struct WrittenReviewCard: View {
                     .foregroundStyle(.white.opacity(0.75))
             }
         }
-        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.pfHero))
+        .akFrame(FrameToken.container, Color.pfHero, force: true)
         .task(id: facts) { await write() }
     }
 

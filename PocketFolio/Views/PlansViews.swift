@@ -695,7 +695,7 @@ struct BuyListView: View {
                         .font(.headline)
                         .foregroundStyle(Color(UIColor(hex: 0x0F2E2A)))
                         .frame(maxWidth: .infinity, minHeight: 50)
-                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.pfHeroMint))
+                        .concentricBackground(Color.pfHeroMint)
                 }
                 .buttonStyle(.plain)
             } else {
@@ -705,9 +705,8 @@ struct BuyListView: View {
                     .foregroundStyle(.white.opacity(0.75))
             }
         }
-        .padding(18)
         .foregroundStyle(.white)
-        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.pfHero))
+        .akFrame(FrameToken.container, Color.pfHero, force: true)
     }
 
     private func tags(_ wish: WishItem) -> some View {

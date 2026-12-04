@@ -117,8 +117,7 @@ struct SortFlowView: View {
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(14)
-                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(style.tint))
+                .akFrame(FrameToken.field, style.tint)
                 Spacer(minLength: 0)
                 toggles(expense, destination: suggested.item)
                 BigButton(title: "Yes, \(suggested.item.name)") { assign(expense, to: suggested.item) }
@@ -389,7 +388,7 @@ struct MoneyCheckView: View {
                             }
                         }
                         .padding(12)
-                        .card()
+                        .card(FrameInfo(radius: 26, padding: 12))
                     }
                 }
             }
@@ -483,8 +482,7 @@ struct SweepView: View {
                             .font(.body.weight(.semibold))
                             .monospacedDigit()
                     }
-                    .padding(14)
-                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(PocketStyle.buffer.tint))
+                    .akFrame(FrameToken.row, PocketStyle.buffer.tint)
 
                     Text("Next month’s transfers will be ready for payday.")
                         .font(.footnote)

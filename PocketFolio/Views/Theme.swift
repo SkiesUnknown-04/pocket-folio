@@ -99,12 +99,14 @@ extension Color {
 // MARK: - Small shared pieces
 
 extension View {
-    /// The white rounded card used for each section.
-    func card() -> some View {
+    /// The white rounded card used for each section. Anything rounded inside it
+    /// follows its corners (see Frames.swift).
+    func card(_ frame: FrameInfo = FrameToken.card) -> some View {
         self
-            .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .frameContext(frame)
+            .background(RoundedRectangle(cornerRadius: frame.radius, style: .continuous)
                 .fill(Color(.secondarySystemGroupedBackground)))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .overlay(RoundedRectangle(cornerRadius: frame.radius, style: .continuous)
                 .stroke(Color(.separator).opacity(0.4), lineWidth: 0.5))
     }
 }

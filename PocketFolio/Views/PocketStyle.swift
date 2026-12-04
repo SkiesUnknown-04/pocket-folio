@@ -64,15 +64,22 @@ struct PocketStyle {
 
 /// A rounded square with the pocket's icon.
 struct IconTile: View {
+    @Environment(\.frameInfo) private var frame
     let style: PocketStyle
     var size: CGFloat = 40
+
+    /// Inside a card it follows the card's corners; on its own it keeps its usual shape.
+    private var radius: CGFloat {
+        guard let frame else { return size * 0.3 }
+        return min(frame.inner, size * 0.4)
+    }
 
     var body: some View {
         Image(systemName: style.icon)
             .font(.system(size: size * 0.45, weight: .medium))
             .foregroundStyle(style.ink)
             .frame(width: size, height: size)
-            .background(RoundedRectangle(cornerRadius: size * 0.3, style: .continuous).fill(style.tint))
+            .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(style.tint))
             .accessibilityHidden(true)
     }
 }
@@ -164,7 +171,7 @@ struct BigButton: View {
             .font(.headline)
             .foregroundStyle(foreground)
             .frame(maxWidth: .infinity, minHeight: 54)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(tint))
+            .concentricBackground(tint, fallback: 16)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -190,8 +197,7 @@ struct WinCard: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(16)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.adaptive(0xE4F1E6, 0x1E3323)))
+        .akFrame(FrameToken.card, Color.adaptive(0xE4F1E6, 0x1E3323))
         .accessibilityElement(children: .combine)
     }
 }
