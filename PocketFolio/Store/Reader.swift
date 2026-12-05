@@ -13,6 +13,8 @@ struct ReadResult {
     var cycle: BillingCycle?
     var nextRenewal: Date?
     var note: String = ""
+    /// Something to check before saving, like a payment the bank shows as cancelled.
+    var warning: String = ""
 
     var isEmpty: Bool { name == nil && amount == nil && date == nil && cycle == nil && nextRenewal == nil }
 
@@ -73,6 +75,10 @@ enum Reader {
     static func read(_ raw: String, forSubscription: Bool) async -> ReadResult {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return ReadResult() }
+        // The bank app's own details screen has a known layout: read it directly.
+        if let screen = bankScreen(text, forSubscription: forSubscription) {
+            return tidyUp(screen, forSubscription: forSubscription)
+        }
         let rules = readWithRules(text, forSubscription: forSubscription)
         if let smart = await readWithModel(text, forSubscription: forSubscription) {
             return tidyUp(smart.merged(with: rules), forSubscription: forSubscription)
@@ -102,6 +108,107 @@ enum Reader {
             out.name = cleaned.isEmpty ? nil : String(cleaned.prefix(60))
         }
         return out
+    }
+
+    // MARK: The bank app's "Transaction details" screen
+
+    private static let screenLabels = ["card used", "card no", "initiation date", "posting date", "transaction date",
+                                       "rejection reason", "reference number", "description", "main category",
+                                       "sub category", "category", "merchant", "status"]
+    private static let failedWords = ["cancelled", "canceled", "declined", "rejected", "failed", "reversed"]
+
+    /// A screenshot of a payment's details in the bank app: the amount at the top, the service's name
+    /// under the category, then rows like Initiation date, Description and Merchant.
+    static func bankScreen(_ text: String, forSubscription: Bool) -> ReadResult? {
+        let lower = text.lowercased()
+        guard lower.contains("transaction details")
+                || (lower.contains("initiation date") && (lower.contains("merchant") || lower.contains("description")))
+        else { return nil }
+        let lines = text.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let lowerLines = lines.map { $0.lowercased() }
+        func isLabel(_ line: String) -> Bool { screenLabels.contains { line.hasPrefix($0) } }
+
+        // The top part: after the title, before the first row.
+        let start = (lowerLines.firstIndex { $0.contains("transaction details") } ?? -1) + 1
+        let end = lowerLines.indices.first { $0 >= start && isLabel(lowerLines[$0]) } ?? lines.count
+        let top = start < end ? Array(lines[start..<end]) : []
+
+        var result = ReadResult()
+
+        // Amount: the big number at the top. The cents are printed smaller, so they may read as a separate piece.
+        let dates = datesWithContext(in: text)
+        let amountArea = top.filter { line in
+            line.range(of: ":") == nil && line.range(of: #"\b(19|20)[0-9]{2}\b"#, options: .regularExpression) == nil
+        }.joined(separator: " ")
+        result.amount = screenAmount(in: amountArea)
+
+        // Date: the initiation date (the same one is under the amount).
+        let now = Date().addingTimeInterval(86_400)
+        result.date = dates.first { $0.context.contains("initiation date") && $0.date <= now }?.date
+            ?? dates.map(\.date).first { $0 <= now }
+
+        // Name: the line under the category, checked against Merchant and Description.
+        func value(after label: String) -> String? {
+            for (index, line) in lowerLines.enumerated() where line.hasPrefix(label) {
+                let rest = String(lines[index].dropFirst(label.count))
+                    .trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: ":.")))
+                if !rest.isEmpty { return rest }
+                if index + 1 < lines.count, !isLabel(lowerLines[index + 1]) { return lines[index + 1] }
+            }
+            return nil
+        }
+        let merchant = value(after: "merchant")
+        let description = value(after: "description")
+        let candidates = top.filter { line in
+            let low = line.lowercased()
+            return line.count >= 2 && line.rangeOfCharacter(from: .letters) != nil
+                && line.rangeOfCharacter(from: .decimalDigits) == nil
+                && !failedWords.contains { low.contains($0) }
+                && !["completed", "pending", "successful", "success"].contains(low)
+        }
+        let key = (merchant ?? description)?.lowercased().components(separatedBy: " ").first ?? ""
+        if key.count >= 3, let match = candidates.last(where: { $0.lowercased().contains(key) }) {
+            result.name = match
+        } else if let description {
+            // "ENVATO ELEMENTS US" → "Envato Elements"
+            let trimmed = description.replacingOccurrences(of: #"\s(US|USA|AE|UAE|GB|UK|IE|NL|SG|IN|DE|FR|LU|SE)$"#,
+                                                           with: "", options: .regularExpression)
+            result.name = BankAlertParser.tidy(trimmed)
+        } else if let merchant {
+            result.name = BankAlertParser.tidy(merchant)
+        } else {
+            result.name = candidates.last
+        }
+
+        result.cycle = cycle(in: lower)
+
+        if let word = failedWords.first(where: { lower.contains($0) }) {
+            result.warning = forSubscription
+                ? "The bank shows this payment as \(word), so check the price and the renewal date."
+                : "The bank shows this payment as \(word), so no money left the account. Only save it if it went through."
+        }
+        return result.isEmpty ? nil : result
+    }
+
+    /// "131.30", "131 .30", "1,250.00", or a whole number when there are no cents.
+    private static func screenAmount(in text: String) -> Double? {
+        let withCents = #"([0-9][0-9,]*)\s?\.\s?([0-9]{2})(?![0-9])"#
+        if let regex = try? NSRegularExpression(pattern: withCents),
+           let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let whole = Range(match.range(at: 1), in: text), let cents = Range(match.range(at: 2), in: text),
+           let value = Double(text[whole].replacingOccurrences(of: ",", with: "") + "." + text[cents]), value > 0 {
+            return value
+        }
+        let plain = #"(?<![0-9.])([0-9][0-9,]*)(?![0-9.])"#
+        if let regex = try? NSRegularExpression(pattern: plain),
+           let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let range = Range(match.range(at: 1), in: text),
+           let value = Double(text[range].replacingOccurrences(of: ",", with: "")), value > 0 {
+            return value
+        }
+        return nil
     }
 
     // MARK: Rules

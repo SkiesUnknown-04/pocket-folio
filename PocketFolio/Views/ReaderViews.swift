@@ -89,6 +89,7 @@ struct FillFromSource: View {
             message = "Couldn’t find anything to fill in. Try a clearer photo, or type it in."
         } else {
             onRead(result)
+            if !result.warning.isEmpty { message = result.warning }
         }
     }
 }
