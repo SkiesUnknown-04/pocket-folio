@@ -36,13 +36,13 @@ enum MonthSheet: Identifiable {
 
 /// The Month tab, in the look chosen in Settings.
 struct MonthScreen: View {
-    @AppStorage(Prefs.monthStyleKey) private var style = "detailed"
+    @AppStorage(Prefs.monthStyleKey) private var style = "simple"
 
     var body: some View {
-        if style == "calm" {
-            CalmMonthScreen()
-        } else {
-            DetailedMonthScreen()
+        switch style {
+        case "calm": CalmMonthScreen()
+        case "detailed": DetailedMonthScreen()
+        default: SimpleMonthScreen()
         }
     }
 }

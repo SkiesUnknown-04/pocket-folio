@@ -15,8 +15,9 @@ enum Prefs {
     static let todayPocketKey = "todayPocket"
     static let sortAllKey = "sortAllMyself"
     static let lastMoneyCheckKey = "lastMoneyCheck"
-    /// "detailed" (every number on one screen) or "calm" (one step at a time).
-    static let monthStyleKey = "monthStyle"
+    /// "simple" (left to pay and the account), "detailed" (every number) or "calm" (one step at a time).
+    /// A new key, so the simple look is what everyone starts on.
+    static let monthStyleKey = "monthLook"
     static let showDoneKey = "monthShowDone"
     static let showSplitKey = "monthShowSplit"
     /// Sections folded on the detailed Month screen (ids, comma separated).

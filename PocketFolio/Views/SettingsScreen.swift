@@ -17,7 +17,7 @@ struct SettingsScreen: View {
     @AppStorage(Prefs.writtenReviewKey) private var writtenReview = true
     @AppStorage(Prefs.balanceReminderKey) private var balanceReminder = false
     @AppStorage(Prefs.leaveOutNamesKey) private var leaveOutNames = true
-    @AppStorage(Prefs.monthStyleKey) private var monthStyle = "detailed"
+    @AppStorage(Prefs.monthStyleKey) private var monthStyle = "simple"
     @AppStorage(Prefs.showDoneKey) private var showDone = true
     @AppStorage(Prefs.showSplitKey) private var showSplit = true
     @Query private var rules: [MerchantRule]
@@ -33,6 +33,13 @@ struct SettingsScreen: View {
         Form {
             Section {
                 Picker("Month screen", selection: $monthStyle) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Simple")
+                        Text("What’s left to pay, what’s in the account, and the list")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .tag("simple")
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Detailed")
                         Text("Every number on one screen: income, plan, sent, spent, buffer")
@@ -50,7 +57,7 @@ struct SettingsScreen: View {
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
-                if monthStyle != "calm" {
+                if monthStyle == "detailed" {
                     Toggle("Show done items", isOn: $showDone)
                     Toggle("Show the income bar in the summary", isOn: $showSplit)
                 }
