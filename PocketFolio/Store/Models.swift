@@ -414,6 +414,23 @@ final class SubscriptionItem {
     var nextRenewal: Date = Date()
     var isActive: Bool = true
     var note: String = ""
+    /// The last renewal that was paid.
+    var lastPaidAt: Date?
+    var lastPaidAmount: Double = 0
+    /// The payment "Paid" added by hand, so a bank alert for the same renewal can replace it.
+    var lastExpenseUID: UUID?
+    /// The last payment didn't go through (not enough money, declined) and needs another try.
+    var failedAt: Date?
+    /// The renewal date it was already decided to keep it for.
+    var keptFor: Date?
+    var cancelledAt: Date?
+    /// The plan item (pocket or limit) it's paid from. Nil means the Cyber pocket.
+    var payFromID: UUID?
+    /// For yearly or 3-monthly ones: count a month's share as kept each month.
+    var saveUpMonthly: Bool = false
+    var createdAt: Date = Date()
+
+    var yearlyCost: Double { monthlyCost * 12 }
 
     init(name: String, price: Double, cycle: BillingCycle, nextRenewal: Date) {
         self.uid = UUID()

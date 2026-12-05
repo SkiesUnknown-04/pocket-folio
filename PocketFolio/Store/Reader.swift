@@ -15,6 +15,10 @@ struct ReadResult {
     var note: String = ""
     /// Something to check before saving, like a payment the bank shows as cancelled.
     var warning: String = ""
+    /// The payment didn't go through (cancelled, declined).
+    var failed = false
+    /// The account or pocket the bank says it came from ("Cyber").
+    var account: String?
 
     var isEmpty: Bool { name == nil && amount == nil && date == nil && cycle == nil && nextRenewal == nil }
 
@@ -76,7 +80,7 @@ enum Reader {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return ReadResult() }
         // The bank app's own details screen has a known layout: read it directly.
-        if let screen = bankScreen(text, forSubscription: forSubscription) {
+        if let screen = appleSubscription(text) ?? bankScreen(text, forSubscription: forSubscription) {
             return tidyUp(screen, forSubscription: forSubscription)
         }
         let rules = readWithRules(text, forSubscription: forSubscription)
@@ -91,6 +95,10 @@ enum Reader {
         var out = result
         if forSubscription {
             if out.cycle == nil { out.cycle = .monthly }
+            if out.failed, out.nextRenewal == nil, let tried = out.date {
+                // It didn't go through, so this renewal is still due.
+                out.nextRenewal = tried
+            }
             if out.nextRenewal == nil, let paid = out.date, let cycle = out.cycle {
                 var next = paid
                 let cal = Budget.calendar
@@ -112,7 +120,8 @@ enum Reader {
 
     // MARK: The bank app's "Transaction details" screen
 
-    private static let screenLabels = ["card used", "card no", "initiation date", "posting date", "transaction date",
+    private static let screenLabels = ["account debited", "account credited", "iban", "transaction amount", "exchange rate",
+                                       "card used", "card no", "initiation date", "posting date", "transaction date",
                                        "rejection reason", "reference number", "description", "main category",
                                        "sub category", "category", "merchant", "status"]
     private static let failedWords = ["cancelled", "canceled", "declined", "rejected", "failed", "reversed"]
@@ -133,7 +142,11 @@ enum Reader {
         // The top part: after the title, before the first row.
         let start = (lowerLines.firstIndex { $0.contains("transaction details") } ?? -1) + 1
         let end = lowerLines.indices.first { $0 >= start && isLabel(lowerLines[$0]) } ?? lines.count
-        let top = start < end ? Array(lines[start..<end]) : []
+        var top = start < end ? Array(lines[start..<end]) : []
+        // "Balance after transaction" and its amount aren't the payment.
+        if let balance = top.firstIndex(where: { $0.lowercased().contains("balance") }) {
+            top = Array(top[..<balance])
+        }
 
         var result = ReadResult()
 
@@ -166,28 +179,111 @@ enum Reader {
             return line.count >= 2 && line.rangeOfCharacter(from: .letters) != nil
                 && line.rangeOfCharacter(from: .decimalDigits) == nil
                 && !failedWords.contains { low.contains($0) }
-                && !["completed", "pending", "successful", "success"].contains(low)
+                && !["completed", "pending", "successful", "success"].contains(low.filter(\.isLetter))
         }
         let key = (merchant ?? description)?.lowercased().components(separatedBy: " ").first ?? ""
         if key.count >= 3, let match = candidates.last(where: { $0.lowercased().contains(key) }) {
-            result.name = match
+            result.name = cleanName(match)
+        } else if let line = candidates.last {
+            result.name = cleanName(line)
         } else if let description {
-            // "ENVATO ELEMENTS US" → "Envato Elements"
-            let trimmed = description.replacingOccurrences(of: #"\s(US|USA|AE|UAE|GB|UK|IE|NL|SG|IN|DE|FR|LU|SE)$"#,
-                                                           with: "", options: .regularExpression)
-            result.name = BankAlertParser.tidy(trimmed)
+            result.name = cleanName(description)
         } else if let merchant {
-            result.name = BankAlertParser.tidy(merchant)
-        } else {
-            result.name = candidates.last
+            result.name = cleanName(merchant)
+        }
+        if let account = value(after: "account debited"), account.rangeOfCharacter(from: .letters) != nil {
+            result.account = account
         }
 
         result.cycle = cycle(in: lower)
 
         if let word = failedWords.first(where: { lower.contains($0) }) {
+            result.failed = true
             result.warning = forSubscription
                 ? "The bank shows this payment as \(word), so check the price and the renewal date."
                 : "The bank shows this payment as \(word), so no money left the account. Only save it if it went through."
+        }
+        return result.isEmpty ? nil : result
+    }
+
+    /// A name as the bank prints it, made readable:
+    /// "Www.Milanote.Com" → "Milanote", "Google*Youtubepremium" → "YouTube Premium", "ENVATO ELEMENTS US" → "Envato Elements".
+    static func cleanName(_ raw: String) -> String {
+        if let known = knownName(in: raw) { return known }
+        var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // "GOOGLE*SOMETHING", "PAYPAL *SOMETHING": the part after the star is the service.
+        if let star = name.lastIndex(of: "*") {
+            let after = name[name.index(after: star)...].trimmingCharacters(in: .whitespaces)
+            if after.count >= 3 { name = after }
+        }
+        name = name.replacingOccurrences(of: #"\s(US|USA|AE|UAE|AU|GB|UK|IE|NL|SG|IN|DE|FR|LU|SE|CA)$"#,
+                                         with: "", options: .regularExpression)
+        name = name.replacingOccurrences(of: #"^(https?://)?(www\.)"#, with: "", options: [.regularExpression, .caseInsensitive])
+        name = name.replacingOccurrences(of: #"\.(com|net|org|io|co|app|tv|ai|me|ae)(/.*)?$"#, with: "",
+                                         options: [.regularExpression, .caseInsensitive])
+        let tidy = name == name.uppercased() || name == name.lowercased() ? name.capitalized : name
+        return tidy.prefix(1).uppercased() + tidy.dropFirst()
+    }
+
+    /// The longest name the app knows that appears in the text, ignoring spaces and symbols.
+    private static func knownName(in text: String) -> String? {
+        let squeezed = text.lowercased().filter { $0.isLetter || $0.isNumber }
+        return knownNames
+            .filter { known in
+                let key = known.lowercased().filter { $0.isLetter || $0.isNumber }
+                return key.count >= 4 && squeezed.contains(key)
+            }
+            .max { $0.count < $1.count }
+    }
+
+    // MARK: Apple's subscription screen
+
+    /// A subscription's page in the iPhone's Settings: the name, "Monthly Subscription",
+    /// "AED 19.99 per month" and "Renews 9 December".
+    static func appleSubscription(_ text: String) -> ReadResult? {
+        let lower = text.lowercased()
+        guard lower.contains("cancel subscription") || (lower.contains("renews") && lower.contains("subscription")) else { return nil }
+        let lines = text.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var result = ReadResult()
+
+        // The name is the line above "Monthly Subscription" (or whichever plan it is).
+        let planIndex = lines.firstIndex { line in
+            let low = line.lowercased()
+            return low.contains("subscription") && !low.contains("cancel") && !low.contains("about") && !low.contains("your subscription")
+        }
+        if let planIndex, planIndex > 0 {
+            let above = lines[..<planIndex].last { line in
+                let low = line.lowercased()
+                return line.count >= 2 && line.rangeOfCharacter(from: .letters) != nil
+                    && !low.contains("purchase") && !low.contains("see all plans") && line.range(of: ":") == nil
+            }
+            if let above { result.name = String(above.prefix(60)) }
+        }
+
+        if let priceLine = lines.first(where: { $0.lowercased().contains(" per ") || $0.lowercased().contains("/") }),
+           let found = money(in: priceLine) {
+            result.amount = found.amount
+            result.note = found.note
+        } else if let found = money(in: text) {
+            result.amount = found.amount
+            result.note = found.note
+        }
+        result.cycle = cycle(in: lower)
+
+        // "Renews 9 December" has no year: it's the next one coming.
+        let renewWords = ["renews", "renewal", "next billing", "expires"]
+        if let line = lines.first(where: { line in renewWords.contains { line.lowercased().contains($0) } }),
+           var date = datesWithContext(in: line).first?.date {
+            let cal = Budget.calendar
+            let today = cal.startOfDay(for: Date())
+            var steps = 0
+            while date < today && steps < 5 {
+                date = cal.date(byAdding: .year, value: 1, to: date) ?? date
+                steps += 1
+            }
+            result.nextRenewal = date
         }
         return result.isEmpty ? nil : result
     }
@@ -214,13 +310,14 @@ enum Reader {
     // MARK: Rules
 
     private static let knownNames = [
-        "Netflix", "Spotify", "Anghami", "Deezer", "YouTube", "Google One", "Google Play", "iCloud", "Apple Music",
+        "Netflix", "Spotify", "Anghami", "Deezer", "YouTube", "YouTube Premium", "YouTube Music", "Milanote",
+        "Alphablocks World", "Google One", "Google Play", "iCloud", "Apple Music",
         "Apple TV", "Apple One", "App Store", "Disney", "Shahid", "OSN", "StarzPlay", "Amazon Prime", "Prime Video",
         "Audible", "Kindle", "Adobe", "Canva", "Envato", "Figma", "Notion", "Dropbox", "Microsoft", "Xbox",
         "PlayStation", "Nintendo", "ChatGPT", "OpenAI", "Claude", "Anthropic", "Midjourney", "GitHub", "LinkedIn",
         "Duolingo", "Patreon", "Setapp", "CapCut", "Maxon", "Cinema 4D", "Envato Elements", "Motion Array",
         "Artlist", "Epidemic Sound", "Skillshare", "Domestika", "Calm", "Headspace", "Strava", "Talabat",
-        "Careem", "Noon", "Deliveroo", "Etisalat", "e&", "du", "Virgin Mobile"
+        "Careem", "Noon", "Deliveroo", "Etisalat", "Virgin Mobile"
     ]
 
     private static let totalWords = ["grand total", "total due", "amount due", "total amount", "total paid",
@@ -246,7 +343,7 @@ enum Reader {
         }
 
         // A name the app recognises beats a guess.
-        if let known = knownNames.first(where: { lower.contains($0.lowercased()) }) {
+        if let known = knownName(in: text) {
             result.name = known
         } else if result.name == nil {
             result.name = firstNameLine(in: text)

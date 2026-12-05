@@ -87,7 +87,7 @@ enum Pockets {
     static func renewalsDue(in month: BudgetMonth, subscriptions: [SubscriptionItem], now: Date = Date()) -> Double {
         let today = Budget.calendar.startOfDay(for: now)
         return subscriptions
-            .filter { $0.isActive && $0.nextRenewal >= today && $0.nextRenewal < month.endDate }
+            .filter { $0.isActive && $0.nextRenewal < month.endDate }
             .reduce(0) { $0 + $1.price }
     }
 }

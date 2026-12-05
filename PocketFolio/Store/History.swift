@@ -149,6 +149,32 @@ enum UndoStep: Codable {
     case deleteMove(UUID)
     case addToPlanTotal(UUID, Double)
     case setBufferLinks(UUID, UUID?, UUID?)
+    case restoreSubscription(SubSnapshot)
+}
+
+/// A subscription exactly as it was.
+struct SubSnapshot: Codable {
+    var uid: UUID
+    var nextRenewal: Date
+    var isActive: Bool
+    var lastPaidAt: Date?
+    var lastPaidAmount: Double
+    var lastExpenseUID: UUID?
+    var failedAt: Date?
+    var keptFor: Date?
+    var cancelledAt: Date?
+
+    init(_ sub: SubscriptionItem) {
+        uid = sub.uid
+        nextRenewal = sub.nextRenewal
+        isActive = sub.isActive
+        lastPaidAt = sub.lastPaidAt
+        lastPaidAmount = sub.lastPaidAmount
+        lastExpenseUID = sub.lastExpenseUID
+        failedAt = sub.failedAt
+        keptFor = sub.keptFor
+        cancelledAt = sub.cancelledAt
+    }
 }
 
 /// What was done, newest first, each with a way to undo it.
@@ -399,6 +425,17 @@ enum History {
             if let e = all(BufferEntry.self, context).first(where: { $0.uid == id }) {
                 e.slipUID = slip
                 e.wishUID = wish
+            }
+        case let .restoreSubscription(snap):
+            if let sub = all(SubscriptionItem.self, context).first(where: { $0.uid == snap.uid }) {
+                sub.nextRenewal = snap.nextRenewal
+                sub.isActive = snap.isActive
+                sub.lastPaidAt = snap.lastPaidAt
+                sub.lastPaidAmount = snap.lastPaidAmount
+                sub.lastExpenseUID = snap.lastExpenseUID
+                sub.failedAt = snap.failedAt
+                sub.keptFor = snap.keptFor
+                sub.cancelledAt = snap.cancelledAt
             }
         }
     }

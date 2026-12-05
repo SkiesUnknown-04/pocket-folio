@@ -372,6 +372,8 @@ enum Budget {
             // A bill or savings transfer that's been paid is done.
             if item.kind.isOneOff { Bills.markPaid(item, on: date) }
         }
+        // A renewal that shows up from the bank ticks its subscription as paid.
+        Subscriptions.autoMark(expense, context: context)
         try? context.save()
         return expense
     }

@@ -20,6 +20,12 @@ struct RootView: View {
     @State private var unlocked = false
     @State private var tab = 0
     @State private var undoCenter = UndoCenter.shared
+    @Query private var subscriptions: [SubscriptionItem]
+
+    /// Renewals waiting to be marked paid, skipped or cancelled.
+    private var renewalsWaiting: Int {
+        subscriptions.filter { $0.isActive && ($0.failedAt != nil || Subscriptions.isDue($0)) }.count
+    }
 
     var body: some View {
         ZStack {
@@ -27,6 +33,10 @@ struct RootView: View {
                 NavigationStack { MonthScreen() }
                     .tabItem { Label("Month", systemImage: "calendar") }
                     .tag(0)
+                NavigationStack { SubscriptionsScreen() }
+                    .tabItem { Label("Subscriptions", systemImage: "arrow.triangle.2.circlepath") }
+                    .badge(renewalsWaiting)
+                    .tag(4)
                 NavigationStack { HistoryScreen() }
                     .tabItem { Label("History", systemImage: "chart.bar") }
                     .tag(1)

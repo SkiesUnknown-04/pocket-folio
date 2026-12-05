@@ -137,6 +137,11 @@ struct AddExpenseView: View {
             date = paid
             got.insert("date")
         }
+        // The bank says which account it came from: that's its pocket.
+        if selectedID == nil, let account = result.account,
+           let item = spendingItems.first(where: { $0.name.localizedCaseInsensitiveCompare(account) == .orderedSame }) {
+            selectedID = item.uid
+        }
         if !result.note.isEmpty && note.isEmpty { note = result.note }
         amountFocused = false
         withAnimation(.snappy) { filled = got }

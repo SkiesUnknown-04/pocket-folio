@@ -71,6 +71,14 @@ enum Backup {
         var nextRenewal: Date
         var active: Bool
         var note: String
+        var lastPaidAt: Date?
+        var lastPaidAmount: Double?
+        var failedAt: Date?
+        var keptFor: Date?
+        var cancelledAt: Date?
+        var payFromID: UUID?
+        var saveUpMonthly: Bool?
+        var createdAt: Date?
     }
 
     struct Rule: Codable {
@@ -206,7 +214,9 @@ enum Backup {
         let all = (try? context.fetch(FetchDescriptor<Expense>())) ?? []
         let subs = ((try? context.fetch(FetchDescriptor<SubscriptionItem>())) ?? []).map {
             Sub(name: $0.name, price: $0.price, cycle: $0.cycleRaw, nextRenewal: $0.nextRenewal,
-                active: $0.isActive, note: $0.note)
+                active: $0.isActive, note: $0.note, lastPaidAt: $0.lastPaidAt, lastPaidAmount: $0.lastPaidAmount,
+                failedAt: $0.failedAt, keptFor: $0.keptFor, cancelledAt: $0.cancelledAt, payFromID: $0.payFromID,
+                saveUpMonthly: $0.saveUpMonthly, createdAt: $0.createdAt)
         }
         let rules = ((try? context.fetch(FetchDescriptor<MerchantRule>())) ?? []).map {
             Rule(merchant: $0.merchantName, planItemID: $0.planItemID, itemName: $0.itemName)
@@ -335,6 +345,14 @@ enum Backup {
                                        nextRenewal: s.nextRenewal)
             sub.isActive = s.active
             sub.note = s.note
+            sub.lastPaidAt = s.lastPaidAt
+            sub.lastPaidAmount = s.lastPaidAmount ?? 0
+            sub.failedAt = s.failedAt
+            sub.keptFor = s.keptFor
+            sub.cancelledAt = s.cancelledAt
+            sub.payFromID = s.payFromID
+            sub.saveUpMonthly = s.saveUpMonthly ?? false
+            if let created = s.createdAt { sub.createdAt = created }
             context.insert(sub)
         }
         for r in file.rules ?? [] {

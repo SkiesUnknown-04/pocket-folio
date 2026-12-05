@@ -105,11 +105,6 @@ struct SettingsScreen: View {
                 } label: {
                     LabeledContent("Merchant rules", value: "\(rules.count)")
                 }
-                NavigationLink {
-                    SubscriptionsScreen()
-                } label: {
-                    LabeledContent("Subscriptions in Cyber", value: "\(subscriptions.filter(\.isActive).count)")
-                }
             }
 
             Section {
