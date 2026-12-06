@@ -45,7 +45,7 @@ struct SimpleMonthScreen: View {
     }
 
     private func remaining(_ item: MonthItem) -> Double {
-        item.kind.isPocket ? item.planned : max(item.planned - item.logged, 0)
+        item.kind.isPocket ? item.toSend : max(item.planned - item.logged, 0)
     }
 
     /// Bills, transfers and pockets in plan order, then savings last: savings get what's left.
@@ -89,6 +89,7 @@ struct SimpleMonthScreen: View {
                 Menu {
                     Button { sheet = .balance } label: { Label("Update my balance", systemImage: "building.columns") }
                     Button { sheet = .paydayList } label: { Label("Payday list", systemImage: "list.bullet") }
+                    Button { sheet = .split } label: { Label("Split an amount between pockets", systemImage: "arrow.triangle.branch") }
                     Button { sheet = .moneyCheck } label: { Label("Money check", systemImage: "checklist") }
                     Button { sheet = .slip } label: { Label("Something unexpected", systemImage: "exclamationmark.bubble") }
                     Button { reviewOpen = true } label: { Label("Review \(Budget.shortTitle(for: month))", systemImage: "chart.bar.doc.horizontal") }
@@ -374,6 +375,28 @@ struct SimpleMonthScreen: View {
                     }
                 }
                 .card()
+                if list.contains(where: { $0.item.kind.isPocket }) {
+                    Button {
+                        sheet = .split
+                    } label: {
+                        HStack(spacing: 12) {
+                            IconTile(style: PocketStyle.violet.withIcon("arrow.triangle.branch"), size: 32)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Not enough for every pocket?").font(.body.weight(.medium))
+                                Text("Split what you have between them")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 60)
+                        .card()
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
                 if list.contains(where: { $0.item.kind.role == .savings }) {
                     Text("Savings come last: they get what’s left after everything else. A month you can’t manage all of it isn’t carried over.")
                         .font(.footnote)
@@ -561,12 +584,25 @@ struct PocketsPage: View {
     @Query(sort: \BufferEntry.date, order: .reverse) private var bufferEntries: [BufferEntry]
     let month: BudgetMonth
     @State private var openPocket: MonthItem?
+    @State private var splitOpen = false
 
     var body: some View {
         let pockets = Pockets.items(in: month)
         let limits = Pockets.limits(in: month)
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                if pockets.contains(where: { $0.toSend > 0.004 }) {
+                    Button {
+                        splitOpen = true
+                    } label: {
+                        Label("Split an amount between pockets", systemImage: "arrow.triangle.branch")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .tint(.pfAccent)
+                }
                 if !pockets.isEmpty {
                     let left = pockets.reduce(0) { $0 + max($1.pocketLeft, 0) }
                     let cap = pockets.reduce(0) { $0 + $1.cap }
@@ -620,6 +656,9 @@ struct PocketsPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(item: $openPocket) { item in
             PocketDetailView(item: item)
+        }
+        .sheet(isPresented: $splitOpen) {
+            SplitSheet(month: month)
         }
     }
 

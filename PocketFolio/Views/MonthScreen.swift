@@ -18,6 +18,7 @@ enum MonthSheet: Identifiable {
     case moneyCheck
     case balance
     case payBill(MonthItem)
+    case split
 
     var id: String {
         switch self {
@@ -30,6 +31,7 @@ enum MonthSheet: Identifiable {
         case .moneyCheck: return "check"
         case .balance: return "balance"
         case let .payBill(item): return "pay-\(item.uid.uuidString)"
+        case .split: return "split"
         }
     }
 }
@@ -71,6 +73,8 @@ struct MonthSheetContent: View {
             MoneyCheckView(month: month)
         case .balance:
             BalanceCheckSheet()
+        case .split:
+            SplitSheet(month: month)
         case let .payBill(item):
             PayBillSheet(item: item) { paid in
                 History.record("Paid \(paid.name)", icon: "checkmark.circle",
@@ -656,7 +660,7 @@ struct SentRow: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            Text(Money.aed(item.isDone && item.kind.isOneOff ? item.spent : item.planned))
+            Text(Money.aed(item.isDone && item.kind.isOneOff ? item.spent : (item.kind.isPocket && !item.isDone ? item.toSend : item.planned)))
                 .monospacedDigit()
                 .foregroundStyle(item.isDone ? Color.secondary : Color.primary)
             if item.isDone {
@@ -700,6 +704,7 @@ struct SentRow: View {
         case Roles.purchase: return "Set aside for things to buy"
         default: break
         }
+        if item.kind.isPocket && item.sentPart > 0.004 { return "\(Money.aed(item.sent)) sent so far" }
         if item.planCut > 0.004 { return "\(Money.aed(item.planCut)) less · back-on-track plan" }
         return item.kind.label
     }

@@ -59,7 +59,8 @@ enum Pockets {
     }
 
     static func pace(of item: MonthItem, in month: BudgetMonth, now: Date = Date()) -> Pace {
-        if !item.isDone && item.planned > 0.004 && item.carriedIn + item.extraIn - item.logged <= 0.004 {
+        if !item.isDone && item.planned > 0.004 && item.sentPart <= 0.004
+            && item.carriedIn + item.extraIn - item.logged <= 0.004 {
             return .notSent
         }
         if item.pocketLeft <= 0.004 && item.cap > 0.004 { return .empty }

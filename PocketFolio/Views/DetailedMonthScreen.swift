@@ -68,7 +68,9 @@ struct MonthNumbers {
                 sendDone += item.kind.isOneOff ? item.spent : item.planned
                 sendDoneCount += 1
             } else {
-                stillToSend += item.planned
+                let part = item.kind.isPocket ? item.sent : 0
+                sendDone += part
+                stillToSend += item.planned - part
             }
         }
     }

@@ -295,6 +295,7 @@ enum History {
                 switch field {
                 case "carriedIn": i.carriedIn += amount
                 case "extraFromCurrent": i.extraFromCurrent += amount
+                case "sentPart": i.sentPart = max(i.sentPart + amount, 0)
                 default: i.extraIn += amount
                 }
             }

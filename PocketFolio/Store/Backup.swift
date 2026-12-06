@@ -41,6 +41,8 @@ enum Backup {
         var planCut: Double?
         var swept: String?
         var sweepEntryUID: UUID?
+        var sentPart: Double? = nil
+        var sentPartAt: Date? = nil
     }
 
     struct Income: Codable {
@@ -203,7 +205,8 @@ enum Backup {
                            refill: nil, leftover: nil, cardMatch: nil, payFrom: i.payFrom,
                            carriedIn: i.carriedIn, extraIn: i.extraIn, extraFromCurrent: i.extraFromCurrent,
                            systemRole: i.systemRole, linkUID: i.linkUID, planCut: i.planCut,
-                           swept: i.sweptRaw, sweepEntryUID: i.sweepEntryUID)
+                           swept: i.sweptRaw, sweepEntryUID: i.sweepEntryUID,
+                           sentPart: i.sentPart, sentPartAt: i.sentPartAt)
                   },
                   incomes: m.sortedIncomes.map {
                       Income(name: $0.name, amount: $0.amount, day: $0.expectedDay, received: $0.received,
@@ -318,6 +321,8 @@ enum Backup {
                 item.planCut = i.planCut ?? 0
                 item.sweptRaw = i.swept ?? ""
                 item.sweepEntryUID = i.sweepEntryUID
+                item.sentPart = i.sentPart ?? 0
+                item.sentPartAt = i.sentPartAt
                 context.insert(item)
                 item.month = month
                 for p in i.payments ?? [] {

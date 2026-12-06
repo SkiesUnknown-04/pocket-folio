@@ -43,9 +43,13 @@ enum BalanceEngine {
             }
             // Bills and savings ticked without a payment logged count at their planned amount.
             // Money sent to a pocket leaves the current account at its planned amount.
+            // Part of a pocket's money sent early (a split) left the account when it was sent.
+            for item in month.items ?? [] where item.kind.isPocket && item.sentPart > 0.004 && inRange(item.sentPartAt) {
+                result.billsPaid += min(item.sentPart, item.planned)
+            }
             for item in month.items ?? [] where item.isDone && inRange(item.paidAt) {
                 if item.kind.isPocket {
-                    result.billsPaid += item.planned
+                    result.billsPaid += max(item.planned - item.sentPart, 0)
                 } else if item.kind.isOneOff && item.logged == 0 {
                     if item.kind == .savings {
                         result.movedToSavings += item.planned
@@ -163,7 +167,7 @@ struct SafeToSpend {
             case .savings:
                 if !item.isDone { result.savingsDue += max(item.planned - item.logged, 0) }
             case .pocket:
-                if !item.isDone { result.billsDue += item.planned }
+                result.billsDue += item.toSend
             default:
                 result.budgetsLeft += max(item.planned - item.spent, 0)
             }

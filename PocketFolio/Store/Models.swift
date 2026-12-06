@@ -247,6 +247,9 @@ final class MonthItem {
     var planCut: Double = 0
     /// Pockets: where the leftover went when the month closed, "keep" or "buffer".
     var sweptRaw: String = ""
+    /// Pockets: part of this month's money already sent, when there wasn't enough for all of it.
+    var sentPart: Double = 0
+    var sentPartAt: Date?
     /// Pockets: the buffer entry the leftover went into.
     var sweepEntryUID: UUID?
 
@@ -298,7 +301,10 @@ final class MonthItem {
     var left: Double { kind.isPocket ? pocketLeft : planned - spent }
 
     /// Pockets: what was sent this month.
-    var sent: Double { isDone ? planned : 0 }
+    var sent: Double { isDone ? planned : min(max(sentPart, 0), planned) }
+
+    /// Pockets: still to send this month.
+    var toSend: Double { isDone ? 0 : max(planned - sentPart, 0) }
 
     /// Pockets: everything that goes in this month (kept, sent and top-ups).
     var cap: Double { carriedIn + planned + extraIn }
