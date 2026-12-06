@@ -161,6 +161,8 @@ struct SafeToSpend {
         var result = SafeToSpend(check: latest,
                                  sinceCheck: BalanceEngine.compare(since: latest, until: now, context: context))
         for item in month.items ?? [] {
+            // Left out this month: nothing is still due for it.
+            if item.skipped && !item.isDone && item.kind.isSent { continue }
             switch item.kind.role {
             case .bill, .transfer:
                 if !item.isDone { result.billsDue += max(item.planned - item.logged, 0) }

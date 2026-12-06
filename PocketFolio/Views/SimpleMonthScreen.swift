@@ -12,9 +12,13 @@ struct SimpleMonthScreen: View {
     @Query(sort: \WishItem.order) private var wishes: [WishItem]
     @Query(sort: \BufferEntry.date, order: .reverse) private var bufferEntries: [BufferEntry]
     @Query(sort: \BalanceCheck.date, order: .reverse) private var checks: [BalanceCheck]
+    @Query(sort: \PlanItem.order) private var planItems: [PlanItem]
+    @Query private var subscriptions: [SubscriptionItem]
     @AppStorage(Prefs.doneOpenKey) private var doneOpen = false
+    @AppStorage("monthSkippedOpen") private var skippedOpen = false
 
     @State private var sheet: MonthSheet?
+    @State private var skipAsk: MonthItem?
     @State private var paydayOpen = false
     @State private var reviewOpen = false
     @State private var historyOpen = false
@@ -38,6 +42,8 @@ struct SimpleMonthScreen: View {
     private struct Line: Identifiable {
         let item: MonthItem
         let remaining: Double
+        /// A month can pass without it (pockets, savings, plans).
+        let optional: Bool
         /// What's in the account before this one is paid (nil when the balance isn't known).
         let before: Double?
         var id: UUID { item.uid }
@@ -48,15 +54,17 @@ struct SimpleMonthScreen: View {
         item.kind.isPocket ? item.toSend : max(item.planned - item.logged, 0)
     }
 
-    /// Bills, transfers and pockets in plan order, then savings last: savings get what's left.
+    /// The must-pays in plan order, then the optional ones, with savings last: savings get what's left.
     private func lines(_ month: BudgetMonth, account: Double?) -> [Line] {
         let pending = Payday.pending(in: month)
-        let ordered = pending.filter { $0.kind.role != .savings } + pending.filter { $0.kind.role == .savings }
+        let must = pending.filter { !Payday.isOptional($0, plan: planItems) }
+        let optional = pending.filter { Payday.isOptional($0, plan: planItems) }
+        let ordered = must + optional.filter { $0.kind.role != .savings } + optional.filter { $0.kind.role == .savings }
         var running = account
         var out: [Line] = []
-        for item in ordered {
+        for (index, item) in ordered.enumerated() {
             let amount = remaining(item)
-            out.append(Line(item: item, remaining: amount, before: running))
+            out.append(Line(item: item, remaining: amount, optional: index >= must.count, before: running))
             if let value = running { running = value - amount }
         }
         return out
@@ -66,15 +74,18 @@ struct SimpleMonthScreen: View {
         let isCurrent = month.startDate <= Date() && Date() < month.endDate
         let safe = (isCurrent ? checks.first : nil).map { SafeToSpend.compute(month: month, latest: $0, context: context) }
         let list = lines(month, account: safe?.bankNow)
-        let leftToPay = list.reduce(0) { $0 + $1.remaining }
+        let must = list.filter { !$0.optional }
+        let optional = list.filter(\.optional)
         let done = Payday.all(in: month).filter(\.isDone).sorted { ($0.paidAt ?? .distantPast) > ($1.paidAt ?? .distantPast) }
         return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 monthProgress(month)
-                hero(month, list: list, leftToPay: leftToPay, doneCount: done.count, safe: safe)
+                hero(must: must, optional: optional, doneCount: done.count, safe: safe)
                 waitingIncome(month)
                 actionCards(month)
-                leftToPaySection(list, leftToPay: leftToPay, safe: safe)
+                paySection("Must pay", must, safe: safe, optional: false)
+                paySection("If there’s money", optional, safe: safe, optional: true)
+                skippedSection(month)
                 doneSection(done)
                 moreSection(month)
             }
@@ -117,6 +128,14 @@ struct SimpleMonthScreen: View {
         .sheet(item: $sheet) { which in
             MonthSheetContent(which: which, month: month)
         }
+        .confirmationDialog(skipAsk.map { "Skip \($0.name) this month?" } ?? "",
+                            isPresented: Binding(get: { skipAsk != nil }, set: { if !$0 { skipAsk = nil } }),
+                            titleVisibility: .visible, presenting: skipAsk) { item in
+            Button("Skip this month") { skip(item) }
+            Button("Cancel", role: .cancel) {}
+        } message: { item in
+            Text(skipMessage(item, month))
+        }
         .fullScreenCover(isPresented: $paydayOpen) {
             PaydayFlowView(month: month)
         }
@@ -146,23 +165,26 @@ struct SimpleMonthScreen: View {
 
     // MARK: The two numbers
 
-    private func hero(_ month: BudgetMonth, list: [Line], leftToPay: Double, doneCount: Int,
-                      safe: SafeToSpend?) -> some View {
-        let savings = list.filter { $0.item.kind.role == .savings }.reduce(0) { $0 + $1.remaining }
+    private func hero(must: [Line], optional: [Line], doneCount: Int, safe: SafeToSpend?) -> some View {
+        let mustTotal = must.reduce(0) { $0 + $1.remaining }
+        let optionalTotal = optional.reduce(0) { $0 + $1.remaining }
         return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Left to pay this month")
+                Text("Must pay this month")
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.75))
-                Text(Money.aed(leftToPay))
+                Text(Money.aed(mustTotal))
                     .font(.system(size: 44, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .minimumScaleFactor(0.5)
                     .lineLimit(1)
-                Text(heroNote(count: list.count, doneCount: doneCount, leftToPay: leftToPay, savings: savings))
+                Text(must.isEmpty ? "All the must-pays are done" : "\(must.count) to go · \(doneCount) done")
                     .font(.footnote)
                     .foregroundStyle(.white.opacity(0.75))
-                    .monospacedDigit()
+                if !optional.isEmpty {
+                    heroLine(optional.count == 1 ? "Optional · 1 thing" : "Optional · \(optional.count) things", Money.aed(optionalTotal))
+                        .padding(.top, 6)
+                }
             }
             .accessibilityElement(children: .combine)
 
@@ -212,16 +234,14 @@ struct SimpleMonthScreen: View {
 
             if let safe {
                 Rectangle().fill(Color.white.opacity(0.15)).frame(height: 1)
-                let after = safe.bankNow + safe.incomeExpected - leftToPay
+                let afterMust = safe.bankNow + safe.incomeExpected - mustTotal
                 VStack(spacing: 6) {
                     if safe.incomeExpected > 0.004 {
                         heroLine("Income still to come", "+ \(Money.aed(safe.incomeExpected))")
                     }
-                    if after >= -0.004 {
-                        heroLine("After paying everything", "\(Money.aed(after)) left", strong: true, color: .pfHeroMint)
-                    } else {
-                        heroLine("After paying everything", "Short by \(Money.aed(-after))", strong: true,
-                                 color: Color(UIColor(hex: 0xF5A397)))
+                    afterLine("After the must-pays", afterMust, strong: true)
+                    if optionalTotal > 0.004 {
+                        afterLine("After the optional ones too", afterMust - optionalTotal, strong: false)
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -232,13 +252,9 @@ struct SimpleMonthScreen: View {
         .akFrame(FrameToken.container, Color.pfHero, force: true)
     }
 
-    private func heroNote(count: Int, doneCount: Int, leftToPay: Double, savings: Double) -> String {
-        if count == 0 { return doneCount == 0 ? "Nothing planned to pay" : "Everything’s paid. \(doneCount) done." }
-        var parts = ["\(count) to go", "\(doneCount) done"]
-        if savings > 0.004 && savings < leftToPay - 0.004 {
-            parts.append("bills \(Money.aed(leftToPay - savings)), savings \(Money.aed(savings))")
-        }
-        return parts.joined(separator: " · ")
+    private func afterLine(_ label: String, _ value: Double, strong: Bool) -> some View {
+        heroLine(label, value >= -0.004 ? "\(Money.aed(value)) left" : "Short by \(Money.aed(-value))", strong: strong,
+                 color: value >= -0.004 ? (strong ? Color.pfHeroMint : Color.white) : Color(UIColor(hex: 0xF5A397)))
     }
 
     private func heroLine(_ label: String, _ value: String, strong: Bool = false, color: Color = .white) -> some View {
@@ -352,11 +368,12 @@ struct SimpleMonthScreen: View {
     // MARK: The list
 
     @ViewBuilder
-    private func leftToPaySection(_ list: [Line], leftToPay: Double, safe: SafeToSpend?) -> some View {
+    private func paySection(_ title: String, _ list: [Line], safe: SafeToSpend?, optional: Bool) -> some View {
         if !list.isEmpty {
             let firstShort = list.firstIndex { !$0.covered }
+            let total = list.reduce(0) { $0 + $1.remaining }
             VStack(alignment: .leading, spacing: 8) {
-                SectionHeader(title: "Left to pay", trailing: Money.aed(leftToPay))
+                SectionHeader(title: title, trailing: Money.aed(total))
                 VStack(spacing: 0) {
                     ForEach(Array(list.enumerated()), id: \.element.id) { index, line in
                         if index == firstShort, let safe {
@@ -367,7 +384,8 @@ struct SimpleMonthScreen: View {
                         SentRow(item: line.item,
                                 send: { markDone(line.item) },
                                 undo: { undo(line.item) },
-                                pay: { sheet = .payBill(line.item) })
+                                pay: { sheet = .payBill(line.item) },
+                                skip: skipAction(line.item, optional))
                         if line.item.kind.role == .savings, !line.item.isSystem, let before = line.before,
                            before >= 1, before < line.remaining - 0.004 {
                             putWhatsLeft(line.item, amount: before.rounded(.down))
@@ -375,35 +393,127 @@ struct SimpleMonthScreen: View {
                     }
                 }
                 .card()
-                if list.contains(where: { $0.item.kind.isPocket }) {
-                    Button {
-                        sheet = .split
-                    } label: {
-                        HStack(spacing: 12) {
-                            IconTile(style: PocketStyle.violet.withIcon("arrow.triangle.branch"), size: 32)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("Not enough for every pocket?").font(.body.weight(.medium))
-                                Text("Split what you have between them")
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
+                if optional {
+                    if list.contains(where: { $0.item.kind.isPocket }) {
+                        Button {
+                            sheet = .split
+                        } label: {
+                            HStack(spacing: 12) {
+                                IconTile(style: PocketStyle.violet.withIcon("arrow.triangle.branch"), size: 32)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("Not enough for every pocket?").font(.body.weight(.medium))
+                                    Text("Split what you have between them")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
                             }
-                            Spacer(minLength: 8)
-                            Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 60)
+                            .card()
+                            .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, 16)
-                        .frame(minHeight: 60)
-                        .card()
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
-                }
-                if list.contains(where: { $0.item.kind.role == .savings }) {
-                    Text("Savings come last: they get what’s left after everything else. A month you can’t manage all of it isn’t carried over.")
+                    Text("These count, but a month can pass without them. Skip one if it’s tight: it isn’t carried into next month. Savings come last and get what’s left.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 4)
                 }
             }
+        }
+    }
+
+    private func skipAction(_ item: MonthItem, _ optional: Bool) -> (() -> Void)? {
+        guard optional else { return nil }
+        return { skipAsk = item }
+    }
+
+    private func skip(_ item: MonthItem) {
+        withAnimation(.snappy) { item.skipped = true }
+        try? context.save()
+        History.record("Skipped \(item.name) this month", icon: "forward",
+                       steps: [.setItemSkipped(item.uid, false)], context: context)
+    }
+
+    private func bringBack(_ item: MonthItem) {
+        withAnimation(.snappy) { item.skipped = false }
+        try? context.save()
+        History.record("Brought back \(item.name)", icon: "arrow.uturn.backward",
+                       steps: [.setItemSkipped(item.uid, true)], context: context)
+    }
+
+    /// What skipping it means, said before it's skipped.
+    private func skipMessage(_ item: MonthItem, _ month: BudgetMonth) -> String {
+        let usual = "It leaves this month’s total and isn’t carried into next month. You can bring it back any time."
+        switch item.systemRole {
+        case Roles.refillBuffer, Roles.refillSavings:
+            return "The back-on-track plan will finish a month later. " + usual
+        case Roles.purchase:
+            return "It’ll be ready a month later. " + usual
+        default:
+            break
+        }
+        if item.kind.isPocket && Subscriptions.isSubscriptionsName(item.name) {
+            let renewals = Pockets.renewalsDue(in: month, subscriptions: subscriptions)
+            if renewals > max(item.pocketLeft, 0) + 0.5 {
+                return "\(Money.aed(renewals)) of renewals are still due this month and \(item.name) has \(Money.aed(item.pocketLeft)), so it would go below zero. " + usual
+            }
+        }
+        return usual
+    }
+
+    /// Things left out this month. They can come back, or be sent something from the split.
+    @ViewBuilder
+    private func skippedSection(_ month: BudgetMonth) -> some View {
+        let skipped = Payday.skipped(in: month)
+        if !skipped.isEmpty {
+            let total = skipped.reduce(0) { $0 + $1.stillNeeds }
+            VStack(spacing: 0) {
+                Button {
+                    withAnimation(.snappy) { skippedOpen.toggle() }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "forward.circle.fill")
+                        Text("Skipped this month · \(skipped.count) · \(Money.aed(total))")
+                            .font(.subheadline.weight(.semibold))
+                            .monospacedDigit()
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.down")
+                            .font(.footnote.weight(.semibold))
+                            .rotationEffect(.degrees(skippedOpen ? 0 : -90))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 52)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(skippedOpen ? "Hides the skipped items" : "Shows the skipped items")
+                if skippedOpen {
+                    ForEach(skipped) { item in
+                        Divider().padding(.leading, 16)
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.name).font(.body.weight(.medium)).lineLimit(1)
+                                Text(item.sentPart > 0.004 ? "\(Money.aed(item.sent)) sent anyway" : "Not this month")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                            Spacer(minLength: 8)
+                            Text(Money.aed(item.stillNeeds)).monospacedDigit().foregroundStyle(.secondary)
+                            PillButton(title: "Bring back") { bringBack(item) }
+                                .accessibilityLabel("Bring back \(item.name)")
+                        }
+                        .padding(.leading, 16)
+                        .padding(.trailing, 10)
+                        .frame(minHeight: 58)
+                    }
+                }
+            }
+            .card()
         }
     }
 
@@ -591,7 +701,7 @@ struct PocketsPage: View {
         let limits = Pockets.limits(in: month)
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                if pockets.contains(where: { $0.toSend > 0.004 }) {
+                if pockets.contains(where: { $0.stillNeeds > 0.004 }) {
                     Button {
                         splitOpen = true
                     } label: {

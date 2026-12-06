@@ -17,7 +17,7 @@ struct SplitSheet: View {
     @State private var loaded = false
 
     private var pockets: [MonthItem] {
-        Pockets.items(in: month).filter { $0.toSend > 0.004 }
+        Pockets.items(in: month).filter { $0.stillNeeds > 0.004 }
     }
 
     private var chosen: [MonthItem] { pockets.filter { picked.contains($0.uid) } }
@@ -28,24 +28,24 @@ struct SplitSheet: View {
         var pool = max(amount, 0)
         for item in chosen {
             if let value = fixed[item.uid] {
-                let share = min(max(value, 0), item.toSend, pool)
+                let share = min(max(value, 0), item.stillNeeds, pool)
                 out[item.uid] = share
                 pool -= share
             }
         }
         let free = chosen.filter { fixed[$0.uid] == nil }
-        let base = free.reduce(0) { $0 + $1.toSend }
+        let base = free.reduce(0) { $0 + $1.stillNeeds }
         guard base > 0.004 else { return out }
         var used = 0.0
         for item in free {
-            let share = min((pool * item.toSend / base).rounded(.down), item.toSend)
+            let share = min((pool * item.stillNeeds / base).rounded(.down), item.stillNeeds)
             out[item.uid] = share
             used += share
         }
         // Rounding leaves a few dirhams: they go to the biggest pockets that still have room.
         var spare = pool - used
-        for item in free.sorted(by: { $0.toSend > $1.toSend }) where spare >= 0.004 {
-            let room = item.toSend - (out[item.uid] ?? 0)
+        for item in free.sorted(by: { $0.stillNeeds > $1.stillNeeds }) where spare >= 0.004 {
+            let room = item.stillNeeds - (out[item.uid] ?? 0)
             let extra = min(room, spare)
             if extra > 0.004 {
                 out[item.uid] = (out[item.uid] ?? 0) + extra
@@ -58,7 +58,7 @@ struct SplitSheet: View {
     var body: some View {
         let current = shares
         let total = chosen.reduce(0) { $0 + (current[$1.uid] ?? 0) }
-        let needed = chosen.reduce(0) { $0 + $1.toSend }
+        let needed = chosen.reduce(0) { $0 + $1.stillNeeds }
         NavigationStack {
             Form {
                 if pockets.isEmpty {
@@ -140,7 +140,7 @@ struct SplitSheet: View {
                         .foregroundStyle(isOn ? Color.pfAccent : Color.secondary)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(item.name).font(.body.weight(.medium)).foregroundStyle(Color.primary)
-                        Text("Needs \(Money.aed(item.toSend))")
+                        Text(item.skipped ? "Skipped this month · needs \(Money.aed(item.stillNeeds))" : "Needs \(Money.aed(item.stillNeeds))")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
@@ -149,7 +149,7 @@ struct SplitSheet: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(item.name), needs \(Money.aed(item.toSend))")
+            .accessibilityLabel("\(item.name), needs \(Money.aed(item.stillNeeds))")
             .accessibilityValue(isOn ? "Included" : "Left out")
             Spacer(minLength: 8)
             if isOn {
@@ -166,7 +166,8 @@ struct SplitSheet: View {
     private func load() {
         guard !loaded else { return }
         loaded = true
-        picked = Set(pockets.map(\.uid))
+        // Ones skipped this month start unticked; tick one to send it something anyway.
+        picked = Set(pockets.filter { !$0.skipped }.map(\.uid))
     }
 
     private func send(_ shares: [UUID: Double]) {
@@ -177,9 +178,13 @@ struct SplitSheet: View {
         for item in chosen {
             let share = shares[item.uid] ?? 0
             guard share > 0.004 else { continue }
-            if share >= item.toSend - 0.004 {
+            if share >= item.stillNeeds - 0.004 {
                 // All of it: the pocket has its money for the month.
                 steps.append(.setItemDone(item.uid, false, item.paidAt))
+                if item.skipped {
+                    steps.append(.setItemSkipped(item.uid, true))
+                    item.skipped = false
+                }
                 Bills.markPaid(item, on: now)
             } else {
                 steps.append(.addToItem(item.uid, "sentPart", -share))

@@ -266,6 +266,16 @@ struct PlanItemSettingsView: View {
                     }
                 }
 
+                if item.kind.isSent {
+                    Section {
+                        Toggle("Can skip in a tight month", isOn: Binding(get: { item.isOptional }, set: { item.canSkip = $0 }))
+                    } footer: {
+                        Text(item.isOptional
+                             ? "Optional: it’s counted, but shown apart from what you must pay, and you can skip it for a month."
+                             : "Must pay: it counts in the main number on the Month screen.")
+                    }
+                }
+
                 if item.kind.isPocket {
                     PocketSettingsSections(plan: item)
                 }

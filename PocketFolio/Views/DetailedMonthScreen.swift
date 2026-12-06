@@ -44,6 +44,14 @@ struct MonthNumbers {
                 savings += item.planned
                 continue
             }
+            if item.skipped && !item.isDone && item.kind.isSent {
+                // Left out this month: its money has no job, but what's already in a pocket still counts.
+                if item.kind.isPocket {
+                    pocketsLeft += max(item.pocketLeft, 0)
+                    spentPockets += item.logged
+                }
+                continue
+            }
             switch item.kind.role {
             case .bill:
                 bills += item.planned

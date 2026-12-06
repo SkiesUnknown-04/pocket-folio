@@ -150,6 +150,7 @@ enum UndoStep: Codable {
     case addToPlanTotal(UUID, Double)
     case setBufferLinks(UUID, UUID?, UUID?)
     case restoreSubscription(SubSnapshot)
+    case setItemSkipped(UUID, Bool)
 }
 
 /// A subscription exactly as it was.
@@ -427,6 +428,8 @@ enum History {
                 e.slipUID = slip
                 e.wishUID = wish
             }
+        case let .setItemSkipped(id, value):
+            item(id, context)?.skipped = value
         case let .restoreSubscription(snap):
             if let sub = all(SubscriptionItem.self, context).first(where: { $0.uid == snap.uid }) {
                 sub.nextRenewal = snap.nextRenewal

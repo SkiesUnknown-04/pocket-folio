@@ -43,6 +43,8 @@ enum Backup {
         var sweepEntryUID: UUID?
         var sentPart: Double? = nil
         var sentPartAt: Date? = nil
+        var skipped: Bool? = nil
+        var canSkip: Bool? = nil
     }
 
     struct Income: Codable {
@@ -191,7 +193,7 @@ enum Backup {
                  id: p.uid, planItemID: nil, order: p.order, paidAt: nil,
                  refill: p.refillRaw, leftover: p.leftoverRaw, cardMatch: p.cardMatch, payFrom: p.payFrom,
                  carriedIn: nil, extraIn: nil, extraFromCurrent: nil, systemRole: nil, linkUID: nil, planCut: nil,
-                 swept: nil, sweepEntryUID: nil)
+                 swept: nil, sweepEntryUID: nil, canSkip: p.canSkip)
         }
         let incomes = Budget.incomeSources(context).map {
             Income(name: $0.name, amount: $0.amount, day: $0.expectedDay, received: nil, receivedAt: nil, order: $0.order)
@@ -206,7 +208,7 @@ enum Backup {
                            carriedIn: i.carriedIn, extraIn: i.extraIn, extraFromCurrent: i.extraFromCurrent,
                            systemRole: i.systemRole, linkUID: i.linkUID, planCut: i.planCut,
                            swept: i.sweptRaw, sweepEntryUID: i.sweepEntryUID,
-                           sentPart: i.sentPart, sentPartAt: i.sentPartAt)
+                           sentPart: i.sentPart, sentPartAt: i.sentPartAt, skipped: i.skipped)
                   },
                   incomes: m.sortedIncomes.map {
                       Income(name: $0.name, amount: $0.amount, day: $0.expectedDay, received: $0.received,
@@ -291,6 +293,7 @@ enum Backup {
             item.leftoverRaw = p.leftover ?? "keep"
             item.cardMatch = p.cardMatch ?? ""
             item.payFrom = p.payFrom ?? ""
+            item.canSkip = p.canSkip
             context.insert(item)
             planIDs[p.name] = item.uid
         }
@@ -321,6 +324,7 @@ enum Backup {
                 item.planCut = i.planCut ?? 0
                 item.sweptRaw = i.swept ?? ""
                 item.sweepEntryUID = i.sweepEntryUID
+                item.skipped = i.skipped ?? false
                 item.sentPart = i.sentPart ?? 0
                 item.sentPartAt = i.sentPartAt
                 context.insert(item)

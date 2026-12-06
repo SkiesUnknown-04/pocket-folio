@@ -634,6 +634,8 @@ struct SentRow: View {
     let send: () -> Void
     let undo: () -> Void
     let pay: () -> Void
+    /// Optional items: leave it out this month.
+    var skip: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 12) {
@@ -671,6 +673,14 @@ struct SentRow: View {
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Undo \(item.name)")
             } else {
+                if let skip {
+                    Button("Skip", action: skip)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 40, minHeight: 44)
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Skip \(item.name) this month")
+                }
                 PillButton(title: item.kind.verb, action: send)
                     .accessibilityLabel("\(item.kind.verb) \(item.name)")
             }

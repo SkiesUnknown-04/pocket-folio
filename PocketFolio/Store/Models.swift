@@ -126,6 +126,11 @@ final class PlanItem {
     var cardMatch: String = ""
     /// The income that pays for it (its name). Empty means the first income.
     var payFrom: String = ""
+    /// Whether a tight month can go without it. Nil means the usual for its kind.
+    var canSkip: Bool?
+
+    /// Optional: counted, but a month can pass without it. Pockets and savings unless set otherwise.
+    var isOptional: Bool { canSkip ?? (kind.isPocket || kind.role == .savings) }
 
     init(name: String, group: ItemGroup, kind: ItemKind, amount: Double = 0, order: Int = 0) {
         self.uid = UUID()
@@ -250,6 +255,8 @@ final class MonthItem {
     /// Pockets: part of this month's money already sent, when there wasn't enough for all of it.
     var sentPart: Double = 0
     var sentPartAt: Date?
+    /// Left out this month (a tight month). It isn't carried into the next.
+    var skipped: Bool = false
     /// Pockets: the buffer entry the leftover went into.
     var sweepEntryUID: UUID?
 
@@ -304,10 +311,13 @@ final class MonthItem {
     var sent: Double { isDone ? planned : min(max(sentPart, 0), planned) }
 
     /// Pockets: still to send this month.
-    var toSend: Double { isDone ? 0 : max(planned - sentPart, 0) }
+    var toSend: Double { isDone || skipped ? 0 : max(planned - sentPart, 0) }
+
+    /// What's still needed for the whole amount, skipped or not.
+    var stillNeeds: Double { isDone ? 0 : max(planned - sentPart, 0) }
 
     /// Pockets: everything that goes in this month (kept, sent and top-ups).
-    var cap: Double { carriedIn + planned + extraIn }
+    var cap: Double { carriedIn + (skipped && !isDone ? sent : planned) + extraIn }
 
     /// Pockets: what's in the pocket's account now.
     var pocketLeft: Double { carriedIn + sent + extraIn - logged }

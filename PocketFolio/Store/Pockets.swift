@@ -59,7 +59,7 @@ enum Pockets {
     }
 
     static func pace(of item: MonthItem, in month: BudgetMonth, now: Date = Date()) -> Pace {
-        if !item.isDone && item.planned > 0.004 && item.sentPart <= 0.004
+        if !item.isDone && !item.skipped && item.planned > 0.004 && item.sentPart <= 0.004
             && item.carriedIn + item.extraIn - item.logged <= 0.004 {
             return .notSent
         }
@@ -150,7 +150,19 @@ enum BufferLedger {
 enum Payday {
     /// Everything that goes out on payday this month, in plan order.
     static func all(in month: BudgetMonth) -> [MonthItem] {
-        month.sortedItems.filter { $0.kind.isSent && $0.planned > 0.004 }
+        month.sortedItems.filter { $0.kind.isSent && $0.planned > 0.004 && !($0.skipped && !$0.isDone) }
+    }
+
+    /// Left out this month.
+    static func skipped(in month: BudgetMonth) -> [MonthItem] {
+        month.sortedItems.filter { $0.kind.isSent && $0.planned > 0.004 && $0.skipped && !$0.isDone }
+    }
+
+    /// Optional: a month can pass without it (pockets, savings, back-on-track refills, money set aside to buy something).
+    static func isOptional(_ item: MonthItem, plan: [PlanItem]) -> Bool {
+        if item.isSystem { return true }
+        if let id = item.planItemID, let planItem = plan.first(where: { $0.uid == id }) { return planItem.isOptional }
+        return item.kind.isPocket || item.kind.role == .savings
     }
 
     /// Still to pay, send or move.
