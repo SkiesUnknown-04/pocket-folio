@@ -300,13 +300,19 @@ struct SubscriptionRow: View {
                         .tint(.pfAccent)
                     Button("Skip", action: skip)
                         .buttonStyle(.bordered)
-                    if sub.failedAt == nil {
-                        Button("Failed", action: failed)
-                            .buttonStyle(.bordered)
-                    }
                     Spacer(minLength: 0)
-                    Button("Cancel it", role: .destructive, action: cancel)
-                        .buttonStyle(.bordered)
+                    Menu {
+                        if sub.failedAt == nil {
+                            Button(action: failed) { Label("Payment failed", systemImage: "exclamationmark.triangle") }
+                        }
+                        Button(role: .destructive, action: cancel) { Label("Cancel it", systemImage: "xmark.circle") }
+                        Button(action: edit) { Label("Edit", systemImage: "pencil") }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .frame(width: 36, height: 30)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("More for \(sub.name)")
                 }
                 .buttonBorderShape(.capsule)
                 .font(.subheadline.weight(.semibold))

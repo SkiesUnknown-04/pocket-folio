@@ -78,16 +78,25 @@ struct SimpleMonthScreen: View {
         let optional = list.filter(\.optional)
         let done = Payday.all(in: month).filter(\.isDone).sorted { ($0.paidAt ?? .distantPast) > ($1.paidAt ?? .distantPast) }
         return ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 20) {
                 monthProgress(month)
                 hero(must: must, optional: optional, doneCount: done.count, safe: safe)
                 waitingIncome(month)
                 actionCards(month)
                 paySection("Must pay", must, safe: safe, optional: false)
                 paySection("If there’s money", optional, safe: safe, optional: true)
-                skippedSection(month)
-                doneSection(done)
-                moreSection(month)
+                if !done.isEmpty || !Payday.skipped(in: month).isEmpty {
+                    VStack(spacing: 0) {
+                        skippedSection(month)
+                        if !done.isEmpty && !Payday.skipped(in: month).isEmpty { Divider() }
+                        doneSection(done)
+                    }
+                    .card()
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    SectionHeader(title: "More", trailing: nil)
+                    moreSection(month)
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 4)
@@ -169,21 +178,28 @@ struct SimpleMonthScreen: View {
         let mustTotal = must.reduce(0) { $0 + $1.remaining }
         let optionalTotal = optional.reduce(0) { $0 + $1.remaining }
         return VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Must pay this month")
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.75))
-                Text(Money.aed(mustTotal))
-                    .font(.system(size: 44, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .minimumScaleFactor(0.5)
-                    .lineLimit(1)
-                Text(must.isEmpty ? "All the must-pays are done" : "\(must.count) to go · \(doneCount) done")
-                    .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.75))
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Must pay this month")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.75))
+                        Spacer(minLength: 8)
+                        Text(must.isEmpty ? "All done" : "\(must.count) to go · \(doneCount) done")
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.75))
+                    }
+                    Text(Money.aed(mustTotal))
+                        .font(.system(size: 44, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .minimumScaleFactor(0.5)
+                        .lineLimit(1)
+                }
                 if !optional.isEmpty {
                     heroLine(optional.count == 1 ? "Optional · 1 thing" : "Optional · \(optional.count) things", Money.aed(optionalTotal))
-                        .padding(.top, 6)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 40)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.08)))
                 }
             }
             .accessibilityElement(children: .combine)
@@ -205,15 +221,15 @@ struct SimpleMonthScreen: View {
                                 .minimumScaleFactor(0.5)
                                 .lineLimit(1)
                                 .foregroundStyle(safe.bankNow < -0.004 ? Color(UIColor(hex: 0xF5A397)) : Color.white)
-                            Text("You typed \(Money.aed(safe.check.net)) \(BalanceText.ago(safe.check.date)); it goes down as you pay")
+                            Text("Updated \(BalanceText.ago(safe.check.date)) · goes down as you pay")
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.75))
                                 .monospacedDigit()
                                 .multilineTextAlignment(.leading)
                         } else {
-                            Text("Type in your balance")
+                            Text("Not set yet")
                                 .font(.title3.weight(.bold))
-                            Text("Then it goes down by itself each time you mark something paid")
+                            Text("Type it once; it goes down as you pay")
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.75))
                                 .multilineTextAlignment(.leading)
@@ -277,6 +293,12 @@ struct SimpleMonthScreen: View {
         let waiting = month.sortedIncomes.filter { !$0.received }
         if !waiting.isEmpty {
             VStack(spacing: 0) {
+                Text("Waiting for")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
                 ForEach(waiting) { income in
                     IncomeArrivedRow(income: income)
                         .padding(.leading, 16)
@@ -379,7 +401,7 @@ struct SimpleMonthScreen: View {
                         if index == firstShort, let safe {
                             shortMarker(list, from: index, safe: safe)
                         } else if index > 0 {
-                            Divider().padding(.leading, 48)
+                            Divider().padding(.leading, 50)
                         }
                         SentRow(item: line.item,
                                 send: { markDone(line.item) },
@@ -391,32 +413,30 @@ struct SimpleMonthScreen: View {
                             putWhatsLeft(line.item, amount: before.rounded(.down))
                         }
                     }
-                }
-                .card()
-                if optional {
-                    if list.contains(where: { $0.item.kind.isPocket }) {
+                    if optional && list.contains(where: { $0.item.kind.isPocket }) {
+                        Divider()
                         Button {
                             sheet = .split
                         } label: {
                             HStack(spacing: 12) {
-                                IconTile(style: PocketStyle.violet.withIcon("arrow.triangle.branch"), size: 32)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("Not enough for every pocket?").font(.body.weight(.medium))
-                                    Text("Split what you have between them")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                }
+                                Image(systemName: "arrow.triangle.branch")
+                                    .frame(width: 22)
+                                Text("Split what I have between pockets")
                                 Spacer(minLength: 8)
                                 Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
                             }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.pfAccent)
                             .padding(.horizontal, 16)
-                            .frame(minHeight: 60)
-                            .card()
+                            .frame(minHeight: 50)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
-                    Text("These count, but a month can pass without them. Skip one if it’s tight: it isn’t carried into next month. Savings come last and get what’s left.")
+                }
+                .card()
+                if optional {
+                    Text("A month can pass without these. Skipped ones aren’t carried over; savings get what’s left.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 4)
@@ -513,7 +533,6 @@ struct SimpleMonthScreen: View {
                     }
                 }
             }
-            .card()
         }
     }
 
@@ -555,7 +574,7 @@ struct SimpleMonthScreen: View {
             }
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(Color.pfAccent)
-            .padding(.leading, 48)
+            .padding(.leading, 50)
             .padding(.trailing, 16)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
@@ -591,7 +610,7 @@ struct SimpleMonthScreen: View {
                 .accessibilityHint(doneOpen ? "Hides the done items" : "Shows the done items")
                 if doneOpen {
                     ForEach(done) { item in
-                        Divider().padding(.leading, 48)
+                        Divider().padding(.leading, 50)
                         SentRow(item: item,
                                 send: { markDone(item) },
                                 undo: { undo(item) },
@@ -599,7 +618,6 @@ struct SimpleMonthScreen: View {
                     }
                 }
             }
-            .card()
         }
     }
 
